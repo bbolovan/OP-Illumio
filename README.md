@@ -1,25 +1,28 @@
-# Operational-Illumio-UI
+# OP Illumio
 
-This project provides Illumio PCE management and operational tools. This checkout starts with the workload CSV export, the async Explorer traffic report, and the desktop runner that launches them.
+Desktop tools for an Illumio PCE. This checkout includes the workload CSV export, the Explorer traffic report, and the runner that launches them.
 
-The layout matches Illumio Tools. Only the pieces these three scripts need are included.
+The window title is **OP Illumio**. It opens on **OP Illumio - Dashboard**. That page lists the items turned on in UI settings, in the saved order. Each name opens that tab. The list is Workload Export, Traffic Report, and Config.
 
 ## Layout
 
 ```text
+OP-ILLUMIO-START.sh           start the desktop runner (macOS / Linux)
+OP-ILLUMIO-START.bat          start the desktop runner (Windows)
 py_scripts/
-  Workload_Export.py          workloader wkld-export compatible CSV
-  async_traffic_report.py     Explorer async traffic query, JSON + CSV
-  script_runner_ui.py         desktop UI; one tab per script in this folder
-core_py/                      PCE client, config form, filters, progress
-execute/<script>/             .sh and .bat launchers
+  Workload_Export.py          download workloads to a CSV
+  async_traffic_report.py     download Explorer traffic flows to a CSV
+  script_runner_ui.py         desktop runner
+core_py/                      PCE client, Config page, filters, progress
+execute/<script>/             per-script .sh and .bat launchers
 docs/scripts/                 readme opened from the runner
 config_readonly/              read-only PCE account (created locally)
-config_admin/                 privileged account path (unused by these scripts)
+config_admin/                 admin PCE account (created only when filled in)
 results/<script>/             output, created on each run
+results/shared/               newest workloads and labels, reused across runs
 ```
 
-`script_runner_ui.py` lists every other Python file in `py_scripts/`. With this checkout that is Workload Export and Traffic Report, plus the Config and Settings tabs.
+`script_runner_ui.py` lists every other Python file in `py_scripts/`. With this checkout that is Workload Export and Traffic Report. Config and UI settings are runner pages. The dashboard stays first. UI settings stays last.
 
 ## Setup
 
@@ -27,24 +30,40 @@ results/<script>/             output, created on each run
 python3 -m pip install -r requirements.txt
 ```
 
-The scripts sign in with `config_readonly/config_readonly.cfg`. That file is not in git. Create it from the Config tab in the runner, or from the command line:
+The scripts sign in with `config_readonly/config_readonly.cfg`. That file is not in git. Create it from the Config tab, or from the command line:
 
 ```bash
 python3 core_py/create_config_file.py --read-only
 ```
 
-Use a read-only PCE account. These scripts do not change the PCE.
+Use a read-only service account. These scripts do not change the PCE.
 
-## Run
+On Config, leave the admin username and password empty and no admin file is written. Fill both to create `config_admin/config_admin.cfg` for later scripts that modify the PCE.
+
+## Start
+
+From the project folder, or from anywhere using the full path:
 
 ```bash
-./execute/script_runner_ui/script_runner_ui.sh
+./OP-ILLUMIO-START.sh
+```
+
+Windows:
+
+```bat
+OP-ILLUMIO-START.bat
+```
+
+Set `PYTHON` to a full interpreter path when `python3` (or `python` on Windows) is not the one you want.
+
+Each script can still be started on its own:
+
+```bash
 ./execute/Workload_Export/Workload_Export.sh
 ./execute/async_traffic_report/async_traffic_report.sh
 ```
 
 ```bash
-python3 py_scripts/script_runner_ui.py
 python3 py_scripts/Workload_Export.py
 python3 py_scripts/async_traffic_report.py
 ```
