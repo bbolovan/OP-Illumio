@@ -76,7 +76,7 @@ def running_window_title(base_title, jobs):
     With no jobs, the title stays the runner name. While scripts run, their
     names are appended so the window shows what is in progress.
     """
-    base = (base_title or "").strip() or "Illumio PCE scripts"
+    base = (base_title or "").strip() or "OP Illumio"
     names = []
     seen = set()
     for job in jobs or []:

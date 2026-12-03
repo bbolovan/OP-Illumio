@@ -93,7 +93,7 @@ IF_RUNNING_CHOICES = (
 MISFIRE_SKIP = "skip"
 MISFIRE_RUN = "run"
 UI_BASENAME = os.path.splitext(os.path.basename(THIS_FILE))[0]
-DEFAULT_WINDOW_TITLE = "Illumio PCE scripts"
+DEFAULT_WINDOW_TITLE = "OP Illumio"
 SKIP_HELP = frozenset({"-h", "--help"})
 HIDDEN_SCRIPTS = frozenset(
     {
