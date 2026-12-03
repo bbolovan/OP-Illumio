@@ -1,0 +1,29 @@
+# Runtime dependencies for this checkout.
+#
+#   py_scripts/Workload_Export.py
+#   py_scripts/async_traffic_report.py
+#   py_scripts/script_runner_ui.py
+#   core_py/functions.py
+#
+# Tested with CPython 3.14. The desktop runner also uses tkinter from the
+# Python standard library.
+#
+# Project layout:
+#   py_scripts/          reporting drivers and the desktop runner
+#   core_py/             shared PCE helpers, config tab, and saved filters
+#   execute/<script>/    macOS/Linux and Windows launchers
+#   docs/scripts/        readme shown by the runner
+#   config_readonly/     encrypted read-only PCE account (not committed)
+#   results/<script>/    per-script output (not committed)
+
+# HTTP client used for all PCE API calls.
+requests>=2.32,<3.0
+
+# urllib3 is pulled in by requests; pinned because the scripts call
+# urllib3.disable_warnings() directly.
+urllib3>=2.2,<3.0
+
+# AES-CBC encryption of credentials stored in config_readonly/config_readonly.cfg.
+# Install pycryptodome, not the old pycrypto package. It exposes
+# `from Crypto.Cipher import AES` and `from Crypto import Random`.
+pycryptodome>=3.20,<4.0

@@ -1,0 +1,12 @@
+.DS_Store
+__pycache__/
+*.py[cod]
+*.log
+
+# Encrypted PCE credentials. Created by the script runner Config tab
+# or by core_py/create_config_file.py.
+config_readonly/*.cfg
+config_admin/*.cfg
+
+# Downloads and reports written by the scripts.
+/results/

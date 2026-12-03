@@ -1,0 +1,162 @@
+OP-Illumio onboard
+===================
+
+Follow these steps on the machine that will run the reports. The scripts
+read the PCE. They do not change it. Use a read-only service account.
+
+
+1. Copy the scripts
+-------------------
+
+Copy this whole project folder onto the machine. Keep the layout. The
+launchers find the scripts from their own location, so the folders must
+stay together:
+
+    py_scripts/          Workload_Export.py, async_traffic_report.py,
+                         script_runner_ui.py
+    core_py/             shared PCE helpers and the Config page
+    execute/             macOS, Linux, and Windows launchers
+    docs/scripts/        readme opened from the runner
+    config_readonly/     created config is stored here
+    requirements.txt
+
+Do not copy a config_readonly.cfg from another machine. Step 5 creates
+that file on this machine. It holds the PCE account and is not committed.
+
+
+2. Install Python
+-----------------
+
+Install Python 3.14. This checkout is tested with CPython 3.14.
+
+The desktop runner uses tkinter, which ships with the standard library.
+On the python.org macOS and Windows installers, leave Tcl/Tk selected.
+On Linux, also install the matching tk package (for example python3-tk)
+if the UI reports that tkinter is missing.
+
+Check the interpreter:
+
+    python3 --version
+
+Windows, if python3 is not on PATH:
+
+    py -3.14 --version
+
+
+3. Install the dependency packages
+----------------------------------
+
+From the project folder:
+
+    python3 -m pip install -r requirements.txt
+
+Windows:
+
+    py -3.14 -m pip install -r requirements.txt
+
+That installs the packages the scripts import:
+
+    requests       PCE API calls
+    urllib3        HTTP client used by requests
+    pycryptodome   encrypts the password saved in the config file
+
+Install pycryptodome, not the old pycrypto package.
+
+
+4. Start the UI
+---------------
+
+macOS or Linux, from anywhere:
+
+    ./execute/script_runner_ui/script_runner_ui.sh
+
+Windows:
+
+    execute\script_runner_ui\script_runner_ui.bat
+
+Or from the project folder:
+
+    python3 py_scripts/script_runner_ui.py
+
+The window opens on the Config tab. The other tabs are Workload CSV
+export and Traffic report.
+
+
+5. Create and save the initial configuration
+--------------------------------------------
+
+Use a read-only service account. On the PCE, create a service account
+that can read workloads, labels, and traffic, and create an API key for
+it. Do not use a personal login, and do not use a key that can change
+the PCE.
+
+Stay on the Config tab ("Read-only PCE config"). Fill the form, then
+save it. On a first run every field below is required.
+
+    PCE FQDN       hostname only, for example pce.example.com
+                   https:// is accepted; do not include the port
+    PCE port       443 unless the PCE uses another port
+    API version    api/v2
+    Org ID         the number, or orgs/<number>, for example 1 or orgs/1
+
+Turn on "Service account (API key)". With that box on, the scripts send
+the key on each API call and do not perform an interactive user login.
+
+    Username          the API key username
+    Password          the API key secret
+    Confirm password  the same secret again
+
+The password boxes are blank on purpose. A saved secret is never shown
+again.
+
+If this machine reaches the PCE through a proxy, turn on "Route traffic
+through an HTTP proxy" and fill the proxy URL and port. Leave that box
+off when there is no proxy.
+
+Click "Save config".
+
+What a successful save looks like:
+
+    - No error dialog. A mismatch between Password and Confirm password,
+      or an empty host, org id, username, or secret, is rejected and
+      nothing is written.
+    - The status line names config_readonly/config_readonly.cfg and says
+      credentials are saved.
+    - The output pane prints "Config saved:" and the full path of that
+      file.
+
+The secret is encrypted in that file. The file stays on this machine
+and is not committed. "Replace saved username and password" is disabled
+until the first save succeeds.
+
+To replace the key later, open the Config tab again, turn on "Replace
+saved username and password", enter the new API key username and secret
+twice, and click "Save config". PCE host, port, API version, and org id
+can be changed without replacing the secret. Click "Reload" to show
+what is already stored; Reload clears the password boxes.
+
+
+6. Verify the PCE connection
+----------------------------
+
+Open the "Workload CSV export" tab.
+
+For the first check, set "limit" to a small number such as 10. That
+exports at most 10 non-deleted workloads instead of the full PCE.
+
+Click "Run".
+
+Watch the output pane at the bottom of the window. A successful run
+signs in, downloads workloads and labels, and writes a CSV. The file
+is under:
+
+    results/Workload_Export/csv/workloader-wkld-export_<date>_<time>_<pid>.csv
+
+A copy of the run log is under:
+
+    results/script_runner_ui/logs/
+
+If the run fails, read the output pane first. Typical causes are the
+PCE hostname, org id, an API key secret that was not saved, or no
+network path to the PCE. Fix the Config tab, click "Save config" again,
+then rerun Workload CSV export.
