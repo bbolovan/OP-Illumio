@@ -9,6 +9,7 @@ The window title is **OP Illumio**. It opens on **OP Illumio - Dashboard**. That
 ```text
 OP-ILLUMIO-START.sh           start the desktop runner (macOS / Linux)
 OP-ILLUMIO-START.bat          start the desktop runner (Windows)
+VERSION                       release version
 py_scripts/
   Workload_Export.py          download workloads to a CSV
   async_traffic_report.py     download Explorer traffic flows to a CSV
