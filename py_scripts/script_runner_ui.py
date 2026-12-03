@@ -617,7 +617,8 @@ def introspect_script(path):
         if not isinstance(parser, argparse.ArgumentParser):
             return {"description": "", "groups": []}
         hide = None
-        if os.path.splitext(os.path.basename(path))[0] == "async_traffic_report":
+        basename = os.path.splitext(os.path.basename(path))[0]
+        if basename == "async_traffic_report":
             hide = (
                 "app",
                 "env",
@@ -640,6 +641,16 @@ def introspect_script(path):
                 "dst_exclude_loc",
                 "dst_exclude_label",
                 "payload_file_2",
+            )
+        elif basename == "Workload_Export":
+            hide = (
+                "prepare_idle_compat_input",
+                "prepare_enforcement_input",
+                "prepare_suspend_input",
+                "prepare_clear_suspension_input",
+                "pce_ui_url",
+                "check_workload_present",
+                "desired_enforcement_mode",
             )
         return parser_to_spec(parser, hide)
     finally:
