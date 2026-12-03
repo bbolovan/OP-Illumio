@@ -1,4 +1,4 @@
-# Workload CSV export
+# Workload Export
 
 Script: `py_scripts/Workload_Export.py`
 
@@ -10,21 +10,21 @@ Downloads workloads and labels with the async PCE APIs, attaches label hrefs to 
 
 Job-status polls and the result download retry on HTTP 429. The wait uses the PCE `Retry-After` header when it is present.
 
-`--include-list` keeps a workload when its short hostname, its short name, or its href matches a row. The short name is the text before the first `.`, compared case-insensitively. The Idle VEN include file uses this same check.
+`--include-list` keeps a workload when its short hostname, its short name, or its href matches a row. The short name is the text before the first `.`, compared case-insensitively.
 
-Two helper modes do not filter the main export. They match non-deleted managed workloads by that same short hostname or short name:
+The command line can also write extra CSVs. They do not filter the main export. They match non-deleted managed workloads by that same short hostname or short name:
 
-- `--prepare-idle-compat-input` reads a hostname-only CSV and writes `hostname,href` for the Idle VEN report.
-- `--prepare-enforcement-input` plus `--desired-enforcement-mode` writes `hostname,href,enforcement_mode` for the enforcement-change script.
-- `--prepare-suspend-input` writes `hostname,href,suspend_action` with `suspend_action` `suspend` for `managed_workload_operations.py --operation pce_suspend --input`.
-- `--prepare-clear-suspension-input` writes the same columns with `suspend_action` `active` for `--operation pce_clear_suspension --input`.
+- `--prepare-idle-compat-input` reads a hostname-only CSV and writes `hostname,href` for managed workloads whose enforcement mode is idle.
+- `--prepare-enforcement-input` plus `--desired-enforcement-mode` writes `hostname,href,enforcement_mode`.
+- `--prepare-suspend-input` writes `hostname,href,suspend_action` with `suspend_action` `suspend`.
+- `--prepare-clear-suspension-input` writes the same columns with `suspend_action` `active`.
 - `--check-workload-present` reads a hostname list and writes one row per name. The short name (text before the first `.`) is matched against the workload hostname or name, for both managed and unmanaged workloads.
 
-Unmatched names from the Idle VEN, enforcement, suspend, and clear-suspension helpers go to a sidecar `*_unmatched.csv`. The presence check keeps every input hostname in one CSV, including names that are not on the PCE.
+Unmatched names from those helpers go to a sidecar `*_unmatched.csv`. The presence check keeps every input hostname in one CSV, including names that are not on the PCE.
 
 While the export CSV is written, the log prints how many workloads have been exported out of the total.
 
-A download of workloads or labels is also copied to `results/shared`. Bare `--reuse-workloads` and `--reuse-labels` then pick the newest copy from this script's `json/` folder or from that shared folder, including a file written by the Idle VEN report, Endpoint corporate subnets, Express Check sync, or `Collect_Shared_Collections.py`. The log prints the path. An explicit file path is loaded as given. See the user guide section **Shared JSON reuse**.
+A download of workloads or labels is also copied to `results/shared`. Bare `--reuse-workloads` and `--reuse-labels` then pick the newest copy from this script's `json/` folder or from `results/shared`. The log prints the path. An explicit file path is loaded as given.
 
 ## Flags
 
@@ -43,8 +43,8 @@ A download of workloads or labels is also copied to `results/shared`. Bare `--re
 | `--last-heartbeat-before DATE` | Heartbeat on or before this time. |
 | `--reuse-workloads [FILE]` | Skip the workloads download. With no file, the newest workloads JSON in `results/Workload_Export/json/` or `results/shared/` is used. |
 | `--reuse-labels [FILE]` | Skip the labels download. With no file, the newest labels JSON in `results/Workload_Export/json/` or `results/shared/` is used. |
-| `--prepare-idle-compat-input FILE` | Build an Idle VEN include CSV. |
-| `--prepare-enforcement-input FILE` | Build an enforcement-change CSV. Requires `--desired-enforcement-mode`. |
+| `--prepare-idle-compat-input FILE` | Write `hostname,href` for managed workloads in idle mode. |
+| `--prepare-enforcement-input FILE` | Write `hostname,href,enforcement_mode`. Requires `--desired-enforcement-mode`. |
 | `--desired-enforcement-mode MODE` | Mode written into that CSV. |
 | `--prepare-suspend-input FILE` | Build `hostname,href,suspend_action` with action `suspend`. |
 | `--prepare-clear-suspension-input FILE` | Build `hostname,href,suspend_action` with action `active`. |

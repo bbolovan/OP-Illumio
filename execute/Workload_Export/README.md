@@ -30,9 +30,9 @@ py -3.14 py_scripts\Workload_Export.py
 | Flag | What it does |
 | --- | --- |
 | `--limit N` | Export at most N non-deleted workloads (test runs). |
-| `--include-list FILE` | Optional whitelist. Keep workloads whose `hostname` (case-insensitive) or `href` appears in the CSV. Same layout as Idle VEN Compatibility Report `--include-list` (`hostname`, optional `href`). Omit to export every workload that passes the other filters. |
-| `--prepare-idle-compat-input FILE` | Hostname-only CSV (`hostname` column, one value per line). Resolves each entry to a managed workload by **name or hostname** (case-insensitive) and writes `hostname,href` for Idle VEN Compatibility Report `--include-list`. Unmatched names go to a sidecar `*_unmatched.csv`. |
-| `--prepare-enforcement-input FILE` | Same hostname-only CSV. Resolves managed workloads by **name or hostname** and writes `hostname,href,enforcement_mode` for the VEN enforcement-change scripts. Requires `--desired-enforcement-mode`. |
+| `--include-list FILE` | Optional whitelist. Keep workloads whose `hostname` (case-insensitive) or `href` appears in the CSV. Column 1 is the hostname. Column 2 is an optional href. Omit to export every workload that passes the other filters. |
+| `--prepare-idle-compat-input FILE` | Hostname-only CSV (`hostname` column, one value per line). Resolves each entry to a managed workload by **name or hostname** (case-insensitive) and writes `hostname,href` for workloads in idle mode. Unmatched names go to a sidecar `*_unmatched.csv`. |
+| `--prepare-enforcement-input FILE` | Same hostname-only CSV. Resolves managed workloads by **name or hostname** and writes `hostname,href,enforcement_mode`. Requires `--desired-enforcement-mode`. |
 | `--desired-enforcement-mode MODE` | Mode written into the enforcement helper CSV: `idle`, `visibility_only`, `selective`, or `full`. |
 | `--pce-ui-url URL` | PCE UI URL for the workload details link. Default `https://pce.example.com:443`. |
 | `--check-workload-present FILE` | Hostname list. Matches the short name (before the first `.`) to the workload hostname or name, and writes managed and unmanaged counts plus a PCE UI link. |
@@ -52,14 +52,14 @@ web-01.example.com
 APP-HOST
 ```
 
-Idle VEN Compatibility Report include file (first two columns, this order):
+Hostname and href file (first two columns, this order):
 
 ```csv
 hostname,href
 web-01,/orgs/1/workloads/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
 ```
 
-Enforcement-change input (column names; hostname, href, enforcement_mode):
+Enforcement input (column names; hostname, href, enforcement_mode):
 
 ```csv
 hostname,href,enforcement_mode
@@ -91,13 +91,13 @@ python3 py_scripts/Workload_Export.py --limit 500
 # rebuild CSV from the newest local or shared download (no async GET)
 python3 py_scripts/Workload_Export.py --reuse-workloads --reuse-labels
 
-# only hosts on an include list (Idle VEN include CSV works too)
+# only hosts on an include list
 python3 py_scripts/Workload_Export.py --include-list include.csv
 
-# resolve hostnames -> Idle VEN include CSV (hostname,href)
+# resolve hostnames -> hostname,href CSV
 python3 py_scripts/Workload_Export.py --prepare-idle-compat-input hostnames.csv
 
-# resolve hostnames -> enforcement-change CSV
+# resolve hostnames -> enforcement CSV
 python3 py_scripts/Workload_Export.py \
   --prepare-enforcement-input hostnames.csv \
   --desired-enforcement-mode visibility_only

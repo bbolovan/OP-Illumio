@@ -1,8 +1,9 @@
-"""Config tab for the read-only and admin script-runner windows.
+"""Config tab for the read-only and admin PCE accounts.
 
-The read-only runner edits ``config_readonly/config_readonly.cfg``. The admin runner edits
-``config_admin/config_admin.cfg``. Both files use the same layout; only the
-account and the path differ.
+The read-only account is written to ``config_readonly/config_readonly.cfg``.
+The admin account is optional. When its username and password are filled in,
+they are written to ``config_admin/config_admin.cfg``. Leaving them empty
+does not create or change that file.
 """
 
 import tkinter as tk
@@ -34,6 +35,7 @@ class PceConfigTab(ttk.Frame):
         intro,
         service_account_default=False,
         seed_file=None,
+        admin_config_file=None,
     ):
         super().__init__(parent)
         self.config_file = config_file
@@ -41,9 +43,11 @@ class PceConfigTab(ttk.Frame):
         self.intro = intro
         self.service_account_default = bool(service_account_default)
         self.seed_file = seed_file
+        self.admin_config_file = admin_config_file
         self._scheme = "https"
         self._ssl_verify = False
         self._has_credentials = False
+        self._has_admin_credentials = False
         self.app = None
 
         self.host_var = tk.StringVar()
@@ -58,6 +62,10 @@ class PceConfigTab(ttk.Frame):
         self.password_var = tk.StringVar()
         self.confirm_var = tk.StringVar()
         self.replace_var = tk.BooleanVar(value=True)
+        self.admin_service_var = tk.BooleanVar(value=True)
+        self.admin_username_var = tk.StringVar()
+        self.admin_password_var = tk.StringVar()
+        self.admin_confirm_var = tk.StringVar()
         self.status_var = tk.StringVar()
 
         self.canvas = tk.Canvas(self, highlightthickness=0, borderwidth=0, height=120)
@@ -143,7 +151,7 @@ class PceConfigTab(ttk.Frame):
             proxy, 2, "Proxy port", self.proxy_port_var, width=12
         )
 
-        creds = ttk.LabelFrame(body, text="Credentials", padding=(10, 8, 10, 10))
+        creds = ttk.LabelFrame(body, text="Read-only account", padding=(10, 8, 10, 10))
         creds.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(0, 8))
         creds.columnconfigure(1, weight=1)
         self.replace_check = ttk.Checkbutton(
@@ -165,11 +173,45 @@ class PceConfigTab(ttk.Frame):
             wraplength=640,
         ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
+        next_row = 6
+        if self.admin_config_file:
+            self._build_admin_section(body, next_row)
+            next_row += 1
+
         buttons = ttk.Frame(body)
-        buttons.grid(row=6, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        buttons.grid(row=next_row, column=0, columnspan=2, sticky="w", pady=(4, 0))
         ttk.Button(buttons, text="Save config", command=self.save).pack(side="left")
         ttk.Button(buttons, text="Reload", command=self.reload).pack(
             side="left", padx=(8, 0)
+        )
+
+    def _build_admin_section(self, body, row):
+        admin = ttk.LabelFrame(body, text="Admin account", padding=(10, 8, 10, 10))
+        admin.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        admin.columnconfigure(1, weight=1)
+        ttk.Label(
+            admin,
+            text=(
+                "Optional. Leave the username and password empty and no admin "
+                "config file is written. When both are filled in, they are "
+                "saved to config_admin/config_admin.cfg for scripts that "
+                "change the PCE. A saved admin password is not shown again. "
+                "Enter it again to replace the saved account."
+            ),
+            wraplength=640,
+            justify="left",
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
+        ttk.Checkbutton(
+            admin,
+            text="Service account (API key)",
+            variable=self.admin_service_var,
+        ).grid(row=1, column=1, sticky="w", pady=(0, 4))
+        self._labeled_entry(admin, 2, "Username", self.admin_username_var)
+        self._labeled_entry(
+            admin, 3, "Password", self.admin_password_var, show="*"
+        )
+        self._labeled_entry(
+            admin, 4, "Confirm password", self.admin_confirm_var, show="*"
         )
 
     def _labeled_entry(self, parent, row, label, var, show=None, width=48):
@@ -237,32 +279,59 @@ class PceConfigTab(ttk.Frame):
         self.password_var.set("")
         self.confirm_var.set("")
         self.replace_var.set(not self._has_credentials)
+        self._load_admin_form()
         if data["exists"] and self._has_credentials:
-            self.status_var.set(
+            status = (
                 "Saved config: {}. Credentials are saved. "
                 "PCE settings can be updated without changing the password.".format(
                     data["path"]
                 )
             )
         elif data["exists"]:
-            self.status_var.set(
+            status = (
                 "Config file exists but has no credentials yet: {}".format(data["path"])
             )
         elif seeded:
-            self.status_var.set(
+            status = (
                 "No file at {} yet. PCE host, port, API version, and org id "
                 "were filled from {}. Enter the account for this file and save.".format(
                     self.config_file, self.seed_file
                 )
             )
         else:
-            self.status_var.set(
+            status = (
                 "No config file yet. Fill in the fields and save to create {}.".format(
                     self.config_file
                 )
             )
+        self.status_var.set(status + self._admin_status_suffix())
         self._sync_proxy_state()
         self._sync_credential_state()
+
+    def _load_admin_form(self):
+        """Clear the admin password boxes and remember whether a file exists."""
+        self.admin_username_var.set("")
+        self.admin_password_var.set("")
+        self.admin_confirm_var.set("")
+        self._has_admin_credentials = False
+        if not self.admin_config_file:
+            return
+        data = load_pce_config_form(self.admin_config_file)
+        self._has_admin_credentials = bool(data.get("exists") and data.get("has_credentials"))
+        if data.get("exists"):
+            self.admin_service_var.set(bool(data.get("service_account")))
+        else:
+            self.admin_service_var.set(True)
+
+    def _admin_status_suffix(self):
+        if not self.admin_config_file:
+            return ""
+        if self._has_admin_credentials:
+            return (
+                " Admin config is saved at {}. Leave the admin fields empty "
+                "to keep it.".format(self.admin_config_file)
+            )
+        return " No admin config yet. Leave the admin fields empty to skip it."
 
     def _validated(self):
         raw_host = self.host_var.get().strip()
@@ -298,6 +367,9 @@ class PceConfigTab(ttk.Frame):
                 return None, "Enter the password."
             if password != confirm:
                 return None, "Password and confirmation do not match."
+        admin, admin_error = self._validated_admin()
+        if admin_error:
+            return None, admin_error
         values = {
             "scheme": scheme,
             "host": host,
@@ -311,8 +383,35 @@ class PceConfigTab(ttk.Frame):
             "username": username if replace else None,
             "password": password if replace else None,
             "service_account": bool(self.service_var.get()),
+            "admin": admin,
         }
         return values, None
+
+    def _validated_admin(self):
+        """Return ``(account or None, error)``.
+
+        An empty admin username and password means the admin file is not
+        written. A username without a password, or the reverse, is an error.
+        """
+        if not self.admin_config_file:
+            return None, None
+        username = self.admin_username_var.get().strip()
+        password = self.admin_password_var.get()
+        confirm = self.admin_confirm_var.get()
+        if not username and not password and not confirm:
+            return None, None
+        if not username or not password:
+            return None, (
+                "Enter the admin username and password, or leave both empty "
+                "to skip the admin config."
+            )
+        if password != confirm:
+            return None, "Admin password and confirmation do not match."
+        return {
+            "username": username,
+            "password": password,
+            "service_account": bool(self.admin_service_var.get()),
+        }, None
 
     def save(self):
         values, error = self._validated()
@@ -347,6 +446,49 @@ class PceConfigTab(ttk.Frame):
                 parent=self.winfo_toplevel(),
             )
             return
+        admin = values.get("admin")
+        admin_path = None
+        if admin:
+            try:
+                admin_path = write_pce_config(
+                    authenticate_url,
+                    self._ssl_verify,
+                    pce_fqdn,
+                    values["port"],
+                    values["api_version"],
+                    values["org_id"],
+                    admin["service_account"],
+                    http_proxy=values["http_proxy"],
+                    proxy_url=values["proxy_url"],
+                    proxy_port=values["proxy_port"],
+                    config_file=self.admin_config_file,
+                    username=admin["username"],
+                    password=admin["password"],
+                    replace_credentials=True,
+                )
+            except OSError as exc:
+                messagebox.showerror(
+                    "Config",
+                    "The read-only config was saved, but the admin config "
+                    "could not be written to {}: {}".format(
+                        self.admin_config_file, exc
+                    ),
+                    parent=self.winfo_toplevel(),
+                )
+                self._scheme = values["scheme"]
+                self.reload()
+                self._announce("Config saved: {}".format(path))
+                return
         self._scheme = values["scheme"]
         self.reload()
         self._announce("Config saved: {}".format(path))
+        if admin_path:
+            self._announce("Admin config saved: {}".format(admin_path))
+        elif self.admin_config_file and not self._has_admin_credentials:
+            self._announce(
+                "Admin account was left empty. No admin config was written."
+            )
+        elif self.admin_config_file:
+            self._announce(
+                "Admin account was left empty. Existing admin config was not changed."
+            )

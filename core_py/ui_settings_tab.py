@@ -29,8 +29,8 @@ class UiSettingsTab(ttk.Frame):
             intro,
             text=(
                 "Choose which pages appear as tabs, the title on each tab, "
-                "and the tab order. UI settings stays last. "
-                "Order 1 is the first tab."
+                "and the tab order. The dashboard stays first and UI settings "
+                "stays last. Order 1 is the first script after the dashboard."
             ),
             wraplength=860,
             justify="left",

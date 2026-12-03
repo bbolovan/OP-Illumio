@@ -19,7 +19,7 @@ config_admin/                 privileged account path (unused by these scripts)
 results/<script>/             output, created on each run
 ```
 
-`script_runner_ui.py` lists every other Python file in `py_scripts/`. With this checkout that is Workload Export and Traffic report, plus the Config and Settings tabs.
+`script_runner_ui.py` lists every other Python file in `py_scripts/`. With this checkout that is Workload Export and Traffic Report, plus the Config and Settings tabs.
 
 ## Setup
 

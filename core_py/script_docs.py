@@ -13,7 +13,7 @@ SCRIPT_DOCS_DIR = os.path.join(PROJECT_ROOT, "docs", "scripts")
 
 DEFAULT_TITLES = {
     "async_labels": "Labels export",
-    "async_traffic_report": "Traffic report",
+    "async_traffic_report": "Traffic Report",
     "combine_traffic_windows": "Combine traffic windows",
     "async_vens": "VENs export",
     "async_workloads": "Workloads export",
@@ -26,7 +26,7 @@ DEFAULT_TITLES = {
     "Illumio_Express_Check": "Illumio Express",
     "Idle_VEN_Compatibility_Report": "Idle VEN compatibility",
     "VEN_Ctl_Status_Report": "VEN local status",
-    "Workload_Export": "Workload CSV export",
+    "Workload_Export": "Workload Export",
     "Workload_VEN_Detail": "Workload and VEN detail",
     "CMDB_Workload_Map": "CMDB workload map",
     "update_workload_label_bulk": "Bulk label update",
@@ -35,9 +35,22 @@ DEFAULT_TITLES = {
 }
 
 
+# One line beside the dashboard link.
+SCRIPT_BLURBS = {
+    CONFIG_TAB_NAME: "Set the PCE address and accounts",
+    "Workload_Export": "Download workloads from the PCE to a CSV",
+    "async_traffic_report": "Download traffic flows from Explorer to a CSV",
+}
+
+
 def default_script_title(basename):
     """Short tab label used until the operator renames the script."""
     return DEFAULT_TITLES.get(basename) or basename.replace("_", " ")
+
+
+def script_blurb(basename):
+    """Short dashboard description, or empty when this script has none."""
+    return SCRIPT_BLURBS.get(basename) or ""
 
 
 def load_script_titles(path):

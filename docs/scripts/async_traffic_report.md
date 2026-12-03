@@ -1,4 +1,4 @@
-# Traffic report
+# Traffic Report
 
 Script: `py_scripts/async_traffic_report.py`
 
@@ -16,7 +16,7 @@ After the query, every source and destination IP is matched against PCE IP lists
 
 Label filters can apply to both sides or to one side. `--label-name`, `--src-label-name`, `--dst-label-name`, `--src-exclude-name`, and `--dst-exclude-name` take a label value or a label group name. The key (app, env, loc, role, or a custom key) is found from that name. Matching is case sensitive. Several names on the same key are OR. Different keys are AND. A label group include matches any label in the group. A label group exclude drops traffic that has any of those labels. The same name on more than one key, or on a label and an IP list, must be written as `key=value` or `iplist:NAME`. `--query-op` is `or` when the source and destination filters are the same, and `and` when they differ. The key-specific flags still work from the command line.
 
-The script runner loads labels, label groups, IP lists, and services when the Traffic report tab opens and lists matches while a name is typed. **Service** and **Exclude service** match a service name, a port such as `443/TCP`, or a process name. A service name includes every port and process on that service. A process name matches `process:NAME`. Matching is case sensitive. **Apply to** chooses both sides, source only, destination only, or source or destination. Both sides shows source include, source exclude, destination include, and destination exclude. Source only or destination only shows that side. Source or destination shows one include and one exclude and uses them on both sides. Several names of the same key are OR. Different keys are AND. Several IP lists are OR with each other and AND with label keys. A workload hostname is matched the same way and the suggestion shows managed or unmanaged. Several hostnames are OR. An IPv4 address with no mask is /32. A mask such as /24 is kept, and the address is an alternative to the labels, IP lists, and workloads. A label group include matches any label in the group. Excluding a name, IP list, workload, or address drops traffic that matches it.
+The script runner loads labels, label groups, IP lists, and services when the Traffic Report tab opens and lists matches while a name is typed. **Service** and **Exclude service** match a service name, a port such as `443/TCP`, or a process name. A service name includes every port and process on that service. A process name matches `process:NAME`. Matching is case sensitive. **Apply to** chooses both sides, source only, destination only, or source or destination. Both sides shows source include, source exclude, destination include, and destination exclude. Source only or destination only shows that side. Source or destination shows one include and one exclude and uses them on both sides. Several names of the same key are OR. Different keys are AND. Several IP lists are OR with each other and AND with label keys. A workload hostname is matched the same way and the suggestion shows managed or unmanaged. Several hostnames are OR. An IPv4 address with no mask is /32. A mask such as /24 is kept, and the address is an alternative to the labels, IP lists, and workloads. A label group include matches any label in the group. Excluding a name, IP list, workload, or address drops traffic that matches it.
 
 `--payload-file` posts that JSON as-is. The script runner **Query 1** box does the same thing: paste the Explorer query from the PCE UI, and that JSON is sent unchanged. The other form fields are left out of the run. Timeouts still apply. Long Query mode, when it is turned on, still splits that query across its own start and end. The PCE UI `query` block is removed before the POST because the async traffic API rejects that property. Port, protocol, and process stay in `services`.
 
@@ -26,7 +26,7 @@ For a long time range, turn on **Long query** (`--long-query`). The walk starts 
 
 `--parallel-queries` runs that many windows at the same time. The default is `1`, which runs one window after another. Raising it makes a long query finish sooner. Values from `2` to `8` have been tested successfully.
 
-On the Traffic report tab these are the **Long query** option and the **parallel-queries** field. On the command line:
+On the Traffic Report tab these are the **Long query** option and the **parallel-queries** field. On the command line:
 
 ```bash
 python3 py_scripts/async_traffic_report.py --payload-file query.json --long-query --parallel-queries 4
@@ -73,11 +73,11 @@ results/async_traffic_report/
   json/labels_<stamp>_<pid>.json            intermediate, only when label filters are used
 ```
 
-Workloads, labels, label groups, services, and IP lists downloaded for the query are also copied to `results/shared` under those names. Other scripts' bare `--reuse-workloads`, `--reuse-labels`, and `--reuse-vens` can load the newest copy from there. The traffic query JSON itself is not shared.
+Workloads, labels, label groups, services, and IP lists downloaded for the query are also copied to `results/shared` under those names. Workload Export can load the newest workloads or labels from there with `--reuse-workloads` and `--reuse-labels`. The traffic query JSON itself is not shared.
 
 ## Recommended usage: Explorer payload
 
-Build the query in the PCE Explorer UI, copy the request payload, and paste it into **Query 1** on the Traffic report tab. That is the query that runs. Filters, dates, and services on the form are not applied.
+Build the query in the PCE Explorer UI, copy the request payload, and paste it into **Query 1** on the Traffic Report tab. That is the query that runs. Filters, dates, and services on the form are not applied.
 
 ### 1. Raise the Explorer result limits
 
@@ -116,7 +116,7 @@ Open the runner if it is not already open:
 execute\script_runner_ui\script_runner_ui.bat
 ```
 
-1. Switch to the **Traffic report** tab.
+1. Switch to the **Traffic Report** tab.
 2. Paste the payload into the **Query 1** box.
 3. For a long time range, turn on **Long query**. Set **parallel-queries** above `1` to run several windows at once (`2` to `8` have been tested successfully).
 4. Click **Run**.

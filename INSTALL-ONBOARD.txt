@@ -79,7 +79,7 @@ Or from the project folder:
     python3 py_scripts/script_runner_ui.py
 
 The window opens on the Config tab. The other tabs are Workload CSV
-export and Traffic report.
+export and Traffic Report.
 
 
 5. Create and save the initial configuration
@@ -129,6 +129,17 @@ The secret is encrypted in that file. The file stays on this machine
 and is not committed. "Replace saved username and password" is disabled
 until the first save succeeds.
 
+The Admin account section is optional. Leave its username and password
+empty when this machine only runs reports. Nothing is written to
+config_admin/ in that case.
+
+To save an account for later scripts that change the PCE, fill in the
+admin username and password and click "Save config" once. That writes
+config_admin/config_admin.cfg. Turn on "Service account (API key)" in
+that section when the admin account is an API key. The output pane
+prints "Admin config saved:" and the path. A later save that leaves the
+admin fields empty does not change that file.
+
 To replace the key later, open the Config tab again, turn on "Replace
 saved username and password", enter the new API key username and secret
 twice, and click "Save config". PCE host, port, API version, and org id
@@ -139,7 +150,7 @@ what is already stored; Reload clears the password boxes.
 6. Verify the PCE connection
 ----------------------------
 
-Open the "Workload CSV export" tab.
+Open the "Workload Export" tab.
 
 For the first check, set "limit" to a small number such as 10. That
 exports at most 10 non-deleted workloads instead of the full PCE.
@@ -159,4 +170,4 @@ A copy of the run log is under:
 If the run fails, read the output pane first. Typical causes are the
 PCE hostname, org id, an API key secret that was not saved, or no
 network path to the PCE. Fix the Config tab, click "Save config" again,
-then rerun Workload CSV export.
+then rerun Workload Export.

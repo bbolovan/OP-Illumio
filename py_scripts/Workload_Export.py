@@ -400,7 +400,7 @@ def parse_args(argv=None):
             "Spaces and other characters that are not letters or digits "
             "are replaced with '-'. Example: CHG001 writes "
             "CHG001_workloader-wkld-export_<stamp>_<pid>.csv. "
-            "The same prefix is used for the helper CSVs. "
+            "Every CSV this run writes uses the same prefix. "
             "JSON downloads are not renamed."
         ),
     )
@@ -471,8 +471,8 @@ def parse_args(argv=None):
         metavar="NAME",
         type=parse_label_arg,
         help=(
-            "label value/name to match (looked up in the labels export to "
-            "get key + href for the GET). Repeatable; OR. "
+            "label value or name to match. The key and href come from the "
+            "labels downloaded for this run. Repeatable; OR. "
             "Optional KEY=NAME if the same name exists on more than one key."
         ),
     )
@@ -494,8 +494,7 @@ def parse_args(argv=None):
         metavar="FILE",
         dest="include_list",
         help=(
-            "optional CSV whitelist (same check as Idle VEN Compatibility "
-            "Report --include-list). Column 1 is the hostname. Column 2 is "
+            "optional CSV whitelist. Column 1 is the hostname. Column 2 is "
             "an optional href. A workload is kept when its short hostname "
             "or short name (case-insensitive text before '.') or its href "
             "matches a row. Omit to export all workloads that pass the "
@@ -533,10 +532,9 @@ def parse_args(argv=None):
     )
     prepare = parser.add_argument_group(
         "prepare helper CSVs",
-        "Resolve a hostname list and write an extra CSV. The Idle VEN, "
-        "enforcement, suspend, and clear-suspension helpers match managed "
-        "workloads only. --check-workload-present counts managed and "
-        "unmanaged workloads.",
+        "Resolve a hostname list and write an extra CSV. These helpers "
+        "match managed workloads only. --check-workload-present counts "
+        "managed and unmanaged workloads.",
     )
     prepare.add_argument(
         "--prepare-idle-compat-input",
@@ -565,8 +563,8 @@ def parse_args(argv=None):
             "with a dot is matched to the full hostname or name first, then "
             "to the short name (text before the first '.'). A hostname with "
             "no dot matches that short name. Writes "
-            "hostname,href,enforcement_mode for the VEN enforcement-change "
-            "script. Requires --desired-enforcement-mode."
+            "hostname,href,enforcement_mode. Requires "
+            "--desired-enforcement-mode."
         ),
     )
     prepare.add_argument(
@@ -580,8 +578,7 @@ def parse_args(argv=None):
             "with a dot is matched to the full hostname or name first, then "
             "to the short name (text before the first '.'). A hostname with "
             "no dot matches that short name. Writes "
-            "hostname,href,suspend_action with suspend_action suspend for "
-            "managed_workload_operations.py --operation pce_suspend --input."
+            "hostname,href,suspend_action with suspend_action set to suspend."
         ),
     )
     prepare.add_argument(
@@ -593,9 +590,7 @@ def parse_args(argv=None):
         help=(
             "hostname CSV (column hostname, one value per line). Matching "
             "is the same as --prepare-suspend-input. Writes "
-            "hostname,href,suspend_action with suspend_action active for "
-            "managed_workload_operations.py --operation pce_clear_suspension "
-            "--input."
+            "hostname,href,suspend_action with suspend_action set to active."
         ),
     )
     prepare.add_argument(
@@ -1325,8 +1320,7 @@ def resolve_reuse_path(flag_value, basename):
     """Resolve ``--reuse-workloads`` / ``--reuse-labels`` to a file.
 
     An explicit path is honored as-is. The bare form (``flag_value is True``)
-    picks the newest copy in ``JSON_DIR`` or ``results/shared``. Workload
-    files from the Idle VEN report are the same collection.
+    picks the newest copy in ``JSON_DIR`` or ``results/shared``.
     """
     if flag_value is True:
         path = find_latest_collection(JSON_DIR, basename)

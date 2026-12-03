@@ -52,6 +52,7 @@ sys.path.insert(
 
 from core_py.ui_field_help import add_field_help
 from core_py.functions import (
+    ADMIN_CONFIG_FILE,
     CONFIG_FILE,
     DEFAULT_ASYNC_TIMEOUT_SEC,
     DEFAULT_DOWNLOAD_TIMEOUT_SEC,
@@ -60,7 +61,12 @@ from core_py.functions import (
     run_unique_path,
 )
 from core_py.pce_config_tab import CONFIG_TAB_NAME, PceConfigTab
-from core_py.script_docs import load_ui_settings, save_ui_settings, show_script_readme
+from core_py.script_docs import (
+    load_ui_settings,
+    save_ui_settings,
+    script_blurb,
+    show_script_readme,
+)
 from core_py.ui_settings_tab import SETTINGS_TAB_NAME, UiSettingsTab
 from core_py.named_filters import (
     NamedFilterBarMixin,
@@ -1130,6 +1136,85 @@ class LabelNameField:
         self.text.mark_set("insert", "{}.end".format(line))
         self.text.focus_set()
         self._hide()
+
+
+DASHBOARD_TAB_NAME = "OP Illumio - Dashboard"
+
+
+class DashboardTab(ttk.Frame):
+    """Landing page. Lists the scripts UI settings has turned on, in that order."""
+
+    is_config_page = True
+
+    def __init__(self, parent):
+        super().__init__(parent, padding=(12, 10, 12, 12))
+        self.app = None
+        ttk.Label(self, text=DASHBOARD_TAB_NAME, font=("", 16, "bold")).pack(
+            anchor="w", pady=(0, 12)
+        )
+        self._links = ttk.Frame(self)
+        self._links.pack(fill="both", expand=True, anchor="nw")
+
+    def refresh(self, rows):
+        """Rebuild the links from the current UI settings rows."""
+        for child in self._links.winfo_children():
+            child.destroy()
+        app = self.app
+        scripts = {}
+        if app is not None:
+            scripts = {script["basename"]: script for script in app.scripts}
+        enabled = []
+        tabs = getattr(app, "tabs", {}) if app is not None else {}
+        for row in sorted(rows or [], key=lambda item: item["order"]):
+            basename = row.get("basename")
+            if not row.get("visible"):
+                continue
+            if basename == CONFIG_TAB_NAME:
+                if CONFIG_TAB_NAME not in tabs:
+                    continue
+            elif basename not in scripts:
+                continue
+            enabled.append(row)
+        if not enabled:
+            ttk.Label(
+                self._links,
+                text="No scripts are enabled. Turn them on in UI settings.",
+                wraplength=820,
+            ).pack(anchor="w")
+            return
+        for row in enabled:
+            self._add_link(row)
+
+    def _add_link(self, row):
+        basename = row["basename"]
+        title = (row.get("title") or "").strip() or basename
+        line = ttk.Frame(self._links)
+        line.pack(anchor="w", fill="x", pady=3)
+        link = tk.Label(
+            line,
+            text=title,
+            fg="#1a5276",
+            cursor="hand2",
+            font=("", 13, "underline"),
+        )
+        background = ttk.Style().lookup("TFrame", "background")
+        if background:
+            link.configure(bg=background)
+        link.pack(side="left")
+        link.bind("<Button-1>", lambda _event, name=basename: self.open_script(name))
+        blurb = script_blurb(basename)
+        if blurb:
+            ttk.Label(line, text=blurb).pack(side="left", padx=(10, 0))
+
+    def open_script(self, basename):
+        """Switch the runner to the tab for this script."""
+        app = self.app
+        if app is None:
+            return
+        tab = app.tabs.get(basename)
+        if tab is None:
+            return
+        app.notebook.select(tab)
 
 
 class ColoredTabBar(tk.Frame):
@@ -2242,7 +2327,7 @@ class RunnerApp:
         header.pack(side="top", fill="x")
         ttk.Label(
             header,
-            text="Choose a script tab, fill in parameters, then Run. "
+            text="Start from OP Illumio - Dashboard, or choose a script tab. "
             "The Config tab creates and updates config_readonly/config_readonly.cfg.",
         ).pack(anchor="w")
 
@@ -2287,16 +2372,21 @@ class RunnerApp:
         self._tab_bar.pack(side="top", fill="x", padx=10, pady=(4, 0))
 
         self.notebook = ttk.Notebook(root, style=HIDDEN_NOTEBOOK_STYLE)
+        dashboard = DashboardTab(self.notebook)
+        dashboard.app = self
+        self.tabs[DASHBOARD_TAB_NAME] = dashboard
         config_tab = PceConfigTab(
             self.notebook,
             config_file=CONFIG_FILE,
-            heading="Read-only PCE config",
+            heading="PCE config",
             intro=(
                 "Reporting scripts in this window read config_readonly/config_readonly.cfg. "
-                "Use a read-only PCE account. Write scripts use the admin "
-                "runner and config_admin/config_admin.cfg."
+                "Use a read-only PCE account. The admin account is optional. "
+                "Fill it in to write config_admin/config_admin.cfg for scripts "
+                "that change the PCE. Leave it empty and that file is not created."
             ),
             service_account_default=False,
+            admin_config_file=ADMIN_CONFIG_FILE,
         )
         config_tab.app = self
         self.tabs[CONFIG_TAB_NAME] = config_tab
@@ -2308,7 +2398,7 @@ class RunnerApp:
         )
         settings_tab.app = self
         self.tabs[SETTINGS_TAB_NAME] = settings_tab
-        self._apply_ui_settings(self.ui_rows, select=CONFIG_TAB_NAME)
+        self._apply_ui_settings(self.ui_rows, select=DASHBOARD_TAB_NAME)
 
         # Output and the parameter form are packed by ``_apply_pane_layout``.
         # Hiding native notebook tabs makes the notebook request the full form
@@ -2437,6 +2527,11 @@ class RunnerApp:
             self.notebook.forget(tab_id)
         names = []
         shown = set()
+        dashboard = self.tabs[DASHBOARD_TAB_NAME]
+        dashboard.refresh(rows)
+        self.notebook.add(dashboard, text=DASHBOARD_TAB_NAME)
+        names.append(DASHBOARD_TAB_NAME)
+        shown.add(DASHBOARD_TAB_NAME)
         for row in sorted(rows, key=lambda item: item["order"]):
             if not row["visible"]:
                 continue
@@ -2463,16 +2558,7 @@ class RunnerApp:
         self.notebook.add(self.tabs[SETTINGS_TAB_NAME], text=SETTINGS_TAB_NAME)
         names.append(SETTINGS_TAB_NAME)
         shown.add(SETTINGS_TAB_NAME)
-        target = select if select in shown else None
-        if target is None:
-            target = next(
-                (
-                    row["basename"]
-                    for row in sorted(rows, key=lambda item: item["order"])
-                    if row["visible"] and row["basename"] in shown
-                ),
-                SETTINGS_TAB_NAME,
-            )
+        target = select if select in shown else DASHBOARD_TAB_NAME
         self.notebook.select(self.tabs[target])
         index = self.notebook.index(self.notebook.select())
         self._tab_bar.set_names(names, selected=index)
