@@ -28,9 +28,10 @@ class UiSettingsTab(ttk.Frame):
         ttk.Label(
             intro,
             text=(
-                "Choose which pages appear as tabs, the title on each tab, "
-                "and the tab order. The dashboard stays first and UI settings "
-                "stays last. Order 1 is the first script after the dashboard."
+                "Choose which scripts appear in the page menu, the title on each "
+                "page, and the script order. OP Illumio - Dashboard stays first. "
+                "Config stays in the menu. UI settings stays last. "
+                "Order 1 is the first script."
             ),
             wraplength=860,
             justify="left",

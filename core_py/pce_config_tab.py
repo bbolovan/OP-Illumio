@@ -492,3 +492,47 @@ class PceConfigTab(ttk.Frame):
             self._announce(
                 "Admin account was left empty. Existing admin config was not changed."
             )
+
+
+class DualPceConfigTab(ttk.Frame):
+    """Config page with a Read-only tab and an Admin tab."""
+
+    is_config_page = True
+
+    def __init__(self, parent, readonly_file, admin_file):
+        super().__init__(parent)
+        self.notebook = ttk.Notebook(self)
+        self.notebook.pack(fill="both", expand=True, padx=4, pady=4)
+        self.readonly_tab = PceConfigTab(
+            self.notebook,
+            config_file=readonly_file,
+            heading="Read-only PCE config",
+            intro=(
+                "Reporting scripts in this window read "
+                "config_readonly/config_readonly.cfg. Use a read-only PCE account."
+            ),
+            service_account_default=False,
+        )
+        self.admin_tab = PceConfigTab(
+            self.notebook,
+            config_file=admin_file,
+            heading="Admin PCE config",
+            intro=(
+                "Save this account in config_admin/config_admin.cfg for later "
+                "scripts that change the PCE. It is separate from the read-only "
+                "account. Leave this tab unsaved and that file is not created."
+            ),
+            service_account_default=True,
+            seed_file=readonly_file,
+        )
+        self.notebook.add(self.readonly_tab, text="Read-only")
+        self.notebook.add(self.admin_tab, text="Admin")
+
+    @property
+    def app(self):
+        return getattr(self.readonly_tab, "app", None)
+
+    @app.setter
+    def app(self, value):
+        self.readonly_tab.app = value
+        self.admin_tab.app = value

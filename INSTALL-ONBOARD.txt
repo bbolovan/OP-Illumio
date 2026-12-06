@@ -78,8 +78,9 @@ Or from the project folder:
 
     python3 py_scripts/script_runner_ui.py
 
-The window opens on the Config tab. The other tabs are Workload CSV
-export and Traffic Report.
+The window opens on OP Illumio - Dashboard. Open Config from the page
+menu or from the dashboard. Config has a Read-only tab and an Admin tab.
+The script pages are Workload Export and Traffic Report.
 
 
 5. Create and save the initial configuration
@@ -90,7 +91,7 @@ that can read workloads, labels, and traffic, and create an API key for
 it. Do not use a personal login, and do not use a key that can change
 the PCE.
 
-Stay on the Config tab ("Read-only PCE config"). Fill the form, then
+Open Config and stay on the Read-only tab. Fill the form, then
 save it. On a first run every field below is required.
 
     PCE FQDN       hostname only, for example pce.example.com
@@ -140,7 +141,7 @@ that section when the admin account is an API key. The output pane
 prints "Admin config saved:" and the path. A later save that leaves the
 admin fields empty does not change that file.
 
-To replace the key later, open the Config tab again, turn on "Replace
+To replace the key later, open Config again, turn on "Replace
 saved username and password", enter the new API key username and secret
 twice, and click "Save config". PCE host, port, API version, and org id
 can be changed without replacing the secret. Click "Reload" to show
@@ -169,5 +170,5 @@ A copy of the run log is under:
 
 If the run fails, read the output pane first. Typical causes are the
 PCE hostname, org id, an API key secret that was not saved, or no
-network path to the PCE. Fix the Config tab, click "Save config" again,
+network path to the PCE. Fix Config, click "Save config" again,
 then rerun Workload Export.

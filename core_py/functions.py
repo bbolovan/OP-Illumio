@@ -730,6 +730,69 @@ class use_http_retry_attempts(object):
             delattr(_http_retry_local, "attempts")
         return False
 
+
+_http_status_local = threading.local()
+
+
+def _notify_http_status(value):
+    """Tell the current thread's traffic-query listener about this HTTP result."""
+    text = str(value or "").strip()
+    if not text:
+        return
+    callback = getattr(_http_status_local, "callback", None)
+    if not callback:
+        return
+    try:
+        callback(text)
+    except Exception:
+        pass
+
+
+def _notify_query_phase(phase):
+    """Tell the current thread's traffic-query listener about this Explorer stage."""
+    text = str(phase or "").strip()
+    if not text:
+        return
+    callback = getattr(_http_status_local, "phase_callback", None)
+    if not callback:
+        return
+    try:
+        callback(text)
+    except Exception:
+        pass
+
+
+class use_http_status_callback(object):
+    """Receive HTTP codes and Explorer stages on this thread (window workers)."""
+
+    def __init__(self, callback, on_phase=None):
+        self.callback = callback
+        self.on_phase = on_phase
+        self._had = False
+        self._previous = None
+        self._had_phase = False
+        self._previous_phase = None
+
+    def __enter__(self):
+        self._had = hasattr(_http_status_local, "callback")
+        self._previous = getattr(_http_status_local, "callback", None)
+        self._had_phase = hasattr(_http_status_local, "phase_callback")
+        self._previous_phase = getattr(_http_status_local, "phase_callback", None)
+        _http_status_local.callback = self.callback
+        _http_status_local.phase_callback = self.on_phase
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self._had:
+            _http_status_local.callback = self._previous
+        elif hasattr(_http_status_local, "callback"):
+            delattr(_http_status_local, "callback")
+        if self._had_phase:
+            _http_status_local.phase_callback = self._previous_phase
+        elif hasattr(_http_status_local, "phase_callback"):
+            delattr(_http_status_local, "phase_callback")
+        return False
+
 # HTTP 429 (Too Many Requests) on sync GETs and async job initiation.
 # Prefers the response Retry-After header; otherwise linear backoff
 # from this base (5s, 10s, 15s, ...). 10 retries matches the VEN helpers.
@@ -1115,10 +1178,12 @@ def _request_with_retry(
             # Force-download the body now so later .json()/.text cannot hit a
             # connection reset that this loop would have retried.
             response.content
+            _notify_http_status(getattr(response, "status_code", None))
             return response
         except _TRANSIENT_REQUEST_EXCEPTIONS as exc:
             last_exc = exc
             kind = "Timeout" if _is_timeout_error(exc) else "Connection error"
+            _notify_http_status("timeout" if _is_timeout_error(exc) else "connection error")
             limit = (
                 "{}s".format(int(resolved_timeout))
                 if resolved_timeout
@@ -1964,6 +2029,7 @@ def waitForAsyncTrafficCompletion(
         raise TrafficQueryCancelled("Traffic query cancelled")
 
     _raise_if_cancelled()
+    _notify_query_phase("waiting")
     job_get_response = getAPI(
         async_job_full_url,
         sync_headers,
@@ -1992,6 +2058,7 @@ def waitForAsyncTrafficCompletion(
         if status in failed_statuses:
             if cancel_check and cancel_check() and status in ("canceled", "cancelled"):
                 raise TrafficQueryCancelled("Traffic query cancelled")
+            _notify_query_phase("failed")
             raise RuntimeError(
                 "Traffic query {} finished with status {!r}: {!r}".format(
                     async_job_full_url, status, job_get_response
@@ -2034,6 +2101,7 @@ def waitForAsyncTrafficCompletion(
         retry_count += 1
 
     _raise_if_cancelled()
+    _notify_query_phase("query_completed")
     log(
         "Job has completed (status: {}, elapsed {})".format(
             status, _format_elapsed(time.monotonic() - started)
@@ -2251,6 +2319,7 @@ def runTrafficQueryASyncAPI(
     if cancel_check and cancel_check():
         raise TrafficQueryCancelled("Traffic query cancelled")
 
+    _notify_query_phase("requested")
     json_response = postAsyncAPI(
         full_traffic_query_url,
         async_headers,
@@ -2263,6 +2332,7 @@ def runTrafficQueryASyncAPI(
 
     if not json_response or (isinstance(json_response, dict) and json_response.get("status") == "error"):
         log("Failed to get traffic query response")
+        _notify_query_phase("failed")
         return None
 
     href = json_response.get("href")
@@ -2271,6 +2341,7 @@ def runTrafficQueryASyncAPI(
         log("Missing href in traffic query response. Status: {}, body: {}".format(
             status, json_response
         ))
+        _notify_query_phase("failed")
         return None
 
     log("Status: {}, Href: {}".format(status, href))
@@ -2305,35 +2376,43 @@ def runTrafficQueryASyncAPI(
                 log("Failed to request PCE cancel: {}".format(exc))
             raise TrafficQueryCancelled("Traffic query cancelled")
 
-        waitForAsyncTrafficCompletion(
-            async_job_full_url,
-            sync_headers,
-            session_login_username,
-            login_session_token,
-            ssl_verify,
-            timeout=sync_timeout,
-            cancel_check=cancel_check,
-        )
+        try:
+            waitForAsyncTrafficCompletion(
+                async_job_full_url,
+                sync_headers,
+                session_login_username,
+                login_session_token,
+                ssl_verify,
+                timeout=sync_timeout,
+                cancel_check=cancel_check,
+            )
 
-        if cancel_check and cancel_check():
-            raise TrafficQueryCancelled("Traffic query cancelled")
+            if cancel_check and cancel_check():
+                raise TrafficQueryCancelled("Traffic query cancelled")
 
-        download_url = async_job_full_url.rstrip("/") + "/download"
-        log("Download URL: {}".format(download_url))
-        download_response = getAPI(
-            download_url,
-            sync_headers,
-            session_login_username,
-            login_session_token,
-            ssl_verify,
-            timeout=DEFAULT_DOWNLOAD_TIMEOUT_SEC if download_timeout is None else download_timeout,
-        )
-        if cancel_check and cancel_check():
-            raise TrafficQueryCancelled("Traffic query cancelled")
-        flows = _normalize_traffic_flows(download_response)
-        if not flows:
-            log("Error: The traffic report has no entries.")
-        return flows
+            _notify_query_phase("downloading")
+            download_url = async_job_full_url.rstrip("/") + "/download"
+            log("Download URL: {}".format(download_url))
+            download_response = getAPI(
+                download_url,
+                sync_headers,
+                session_login_username,
+                login_session_token,
+                ssl_verify,
+                timeout=DEFAULT_DOWNLOAD_TIMEOUT_SEC if download_timeout is None else download_timeout,
+            )
+            if cancel_check and cancel_check():
+                raise TrafficQueryCancelled("Traffic query cancelled")
+            flows = _normalize_traffic_flows(download_response)
+            if not flows:
+                log("Error: The traffic report has no entries.")
+            _notify_query_phase("download_completed")
+            return flows
+        except (TrafficQueryCancelled, TrafficQueryKilled):
+            raise
+        except Exception:
+            _notify_query_phase("failed")
+            raise
     finally:
         if on_job:
             try:

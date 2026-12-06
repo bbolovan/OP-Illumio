@@ -4,9 +4,13 @@ POSTs ``traffic_flows/async_queries``, waits for the job to complete, and
 writes the downloaded flows as JSON and CSV.
 
 When ``max-results`` is greater than 0, the range is walked in windows.
-The first window is 1 minute; its flow count sizes the next duration as
-``max-results / count`` minutes. If a window hits the cap it is halved
-and retried, but never below ``--minimum-window`` (default 1 minute).
+Dynamic query mode starts at 1 hour. The flow count in that slice sizes the
+next duration so the next query aims at 85% of the cap. If a window
+returns at or over the cap it is halved and retried, never below
+``--minimum-window`` (default 1 minute). An empty or thin slice grows
+toward that 85% target. ``--long-query`` does not change that start size;
+it only sets a maximum window (``--long-query-window`` days, 7 when
+omitted) that Dynamic query mode will not grow past.
 A PCE status of ``killed`` also halves the window and retries it. That smaller size is then kept for
 every later window in the run. Each good window updates that percentage
 so the next query fills close to the cap, unless a killed query has
@@ -22,10 +26,11 @@ windows at the same time. Each successful window is written under
 ``json/windows/`` as soon as it finishes, so the pieces can be combined
 later if the run stops.
 
-Long Query mode (``--long-query``) starts each walk at ``--long-query-window``
-days, 7 when that value is omitted. A window that hits ``max-results`` is
-halved until it fits, then the next window starts. A custom query payload
-is split the same way across its own start and end.
+``--long-query`` caps Dynamic query windows at ``--long-query-window``
+days (7 when omitted). The first window is still 1 hour. A window that
+hits ``max-results`` is halved until it fits, then the next window starts.
+A custom query payload that has start and end dates is split the same way.
+A payload with no time range is posted once.
 
 Default window is the last 15 minutes (UTC). Default policy filter is
 ``allowed``, ``potentially_blocked``, ``blocked``, and ``unknown``.
@@ -79,6 +84,7 @@ import copy
 import csv
 import ipaddress
 import json
+import math
 import os
 import sys
 import threading
@@ -115,6 +121,7 @@ from core_py.functions import (
     run_unique_path,
     track_temp_file,
     use_http_retry_attempts,
+    use_http_status_callback,
     use_log_label,
     use_query_window,
 )
@@ -163,16 +170,17 @@ POLICY_DECISION_UI = {
 # Smallest window we will query or split to. Explorer timestamps are
 # second-resolution and flows have a timestamp_range, so sub-minute
 # slices still return the same overlapping set and just crawl second
-# by second. Keep this equal to the 1-minute probe.
+# by second.
 MIN_SPLIT_SECONDS = 60
-# First density probe when walking a range with max_results > 0.
-PROBE_SECONDS = 60
+# Dynamic query mode: first window when walking a range with max_results > 0.
+PROBE_SECONDS = 60 * 60
 # After a good (non-truncated) window, size the next one to this fraction
-# of max_results so a small density increase does not immediately recap.
-TARGET_FILL_RATIO = 0.95
-# Long Query mode starts here when the user leaves the time window empty.
+# of max_results. A thin window grows toward this; a full window is halved.
+TARGET_FILL_RATIO = 0.85
+# Maximum query window duration when --long-query-window is left empty.
 DEFAULT_LONG_QUERY_WINDOW_DAYS = 7
-# Long Query mode uses this cap when --max-results is left unset.
+# Used when --max-results is left unset, including a pasted payload with a
+# maximum query window duration set.
 DEFAULT_MAX_RESULTS = 200000
 # Transient connection failures and timeouts on one API call.
 DEFAULT_API_CALL_ATTEMPTS = 50
@@ -249,24 +257,23 @@ def parse_args(argv=None):
         type=int,
         default=DEFAULT_MAX_RESULTS,
         help="Maximum flows per PCE query (default: 200000). When > 0, "
-        "the first window is 1 minute; later windows are sized from that "
-        "density to fill close to this cap. A truncated window is halved "
-        "and retried. 0 disables splitting. Long Query mode uses this "
-        "value instead of max_results inside a custom query payload.",
+        "Dynamic query mode starts at 1 hour and sizes later windows toward "
+        "85%% of this cap. A truncated window is halved and retried, never "
+        "below 1 minute. 0 disables splitting. With --long-query this "
+        "value replaces max_results inside a custom query payload.",
     )
     parser.add_argument(
         "--long-query",
         action="store_true",
-        help="Long Query mode. Start with --long-query-window (default 7 "
-        "days). A window that hits max-results is halved until it fits, "
-        "then the next window starts. A custom query payload is split "
-        "across its start and end the same way.",
+        help="Cap Dynamic query windows at --long-query-window days "
+        "(default 7). The first window is still 1 hour. A custom query "
+        "payload is split across its start and end the same way.",
     )
     parser.add_argument(
         "--long-query-window",
         default=None,
-        help="Time window in days for Long Query mode. Default: 7 when "
-        "the mode is on and this is left empty.",
+        help="Maximum Dynamic query window in days. Default: 7 when "
+        "--long-query is on and this is left empty.",
     )
     parser.add_argument(
         "--query-name",
@@ -471,8 +478,8 @@ def parse_args(argv=None):
         "--payload-file",
         help="POST this Explorer query JSON. Filters, dates, and services "
         "on the command line are not applied. Timeouts still apply. "
-        "Long Query mode still applies: --long-query and "
-        "--long-query-window split this query across its own start and end.",
+        "Dynamic query mode still splits a payload that has start and end. "
+        "--long-query caps those windows at --long-query-window days.",
     )
     parser.add_argument(
         "--payload-file-2",
@@ -2956,6 +2963,91 @@ def format_payload_when(dt):
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def utc_now_iso():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _when_text(value):
+    if value is None or value == "":
+        return ""
+    if hasattr(value, "strftime"):
+        try:
+            return format_payload_when(value)
+        except Exception:
+            return str(value)
+    return str(value)
+
+
+def _duration_sec(started_at, finished_at):
+    if not started_at or not finished_at:
+        return None
+    try:
+        start = parse_payload_when(started_at)
+        end = parse_payload_when(finished_at)
+    except Exception:
+        return None
+    if not start or not end:
+        return None
+    return max(0, int((end - start).total_seconds()))
+
+
+def build_thread_event(
+    name,
+    status,
+    window_start=None,
+    window_end=None,
+    started_at=None,
+    finished_at=None,
+    rows=None,
+    detail=None,
+    thread_id=None,
+    http_status=None,
+    phase=None,
+):
+    """One Explorer window worker for the Traffic Query thread table."""
+    started = started_at or utc_now_iso()
+    finished = finished_at or ""
+    if status != "running" and not finished:
+        finished = utc_now_iso()
+    return {
+        "id": thread_id or name,
+        "name": name,
+        "status": status,
+        "window_start": _when_text(window_start),
+        "window_end": _when_text(window_end),
+        "started_at": started,
+        "finished_at": finished,
+        "duration_sec": _duration_sec(started, finished),
+        "rows": 0 if rows is None else int(rows),
+        "detail": detail or "",
+        "http_status": "" if http_status is None else str(http_status),
+        "phase": "" if phase is None else str(phase),
+    }
+
+
+def _query_trace_tracker(on_change=None):
+    """Track latest HTTP code and Explorer stage; call ``on_change(held)`` on change."""
+    held = {"http_status": "", "phase": ""}
+
+    def on_http(value):
+        text = str(value or "").strip()
+        if not text or held["http_status"] == text:
+            return
+        held["http_status"] = text
+        if on_change:
+            on_change(held)
+
+    def on_phase(value):
+        text = str(value or "").strip()
+        if not text or held["phase"] == text:
+            return
+        held["phase"] = text
+        if on_change:
+            on_change(held)
+
+    return held, on_http, on_phase
+
+
 def next_window_bounds(cursor, span_seconds, range_end):
     """Return ``(pce_end, next_cursor)`` with no shared second.
 
@@ -3037,6 +3129,38 @@ def flow_dedupe_key(flow):
     )
 
 
+def _stream_window(stream_state, owned):
+    """Keep one window's new flows out of the accumulated list.
+
+    The caller spills or displays ``fresh`` and then drops it. ``stream_state``
+    remembers dedupe keys and the running count so a long query does not hold
+    every window in memory until the end.
+    """
+    seen = stream_state.setdefault("seen", set())
+    fresh = []
+    duplicates = int(stream_state.get("duplicates") or 0)
+    for flow in owned or []:
+        key = flow_dedupe_key(flow)
+        if key in seen:
+            duplicates += 1
+            continue
+        seen.add(key)
+        fresh.append(flow)
+    stream_state["duplicates"] = duplicates
+    stream_state["count"] = int(stream_state.get("count") or 0) + len(fresh)
+    return fresh
+
+
+def _clear_stream_state(stream_state):
+    """Drop dedupe keys so a finished query does not keep every flow identity in RAM."""
+    if not stream_state:
+        return
+    seen = stream_state.get("seen")
+    if isinstance(seen, set):
+        seen.clear()
+    stream_state.clear()
+
+
 def merge_flow_chunks(chunks):
     """Concatenate window results and drop duplicates at split boundaries."""
     merged = []
@@ -3081,11 +3205,11 @@ def run_traffic_query(
 
 
 def ensure_long_query_mode(args):
-    """Keep Long Query mode on a custom payload run.
+    """Keep the maximum-window cap on a custom payload run.
 
     ``--long-query`` turns it on. ``--long-query-window`` also turns it on,
-    so a payload file does not drop the time window. Returns True when the
-    mode will split the query.
+    so a payload file does not drop the duration cap. Returns True when
+    Dynamic windows must not grow past that cap.
     """
     window = getattr(args, "long_query_window", None)
     if window not in (None, ""):
@@ -3094,9 +3218,10 @@ def ensure_long_query_mode(args):
 
 
 def long_query_max_results(args):
-    """Max results for Long Query mode. Unset means 200000.
+    """Max results when a maximum query window duration is set.
 
-    This replaces ``max_results`` from a custom query payload.
+    Unset means 200000. This replaces ``max_results`` from a custom query
+    payload.
     """
     raw = getattr(args, "max_results", None)
     if raw is None or (isinstance(raw, str) and not str(raw).strip()):
@@ -3111,33 +3236,54 @@ def long_query_max_results(args):
 
 
 def apply_long_query_max_results(args, payload):
-    """Write the Long Query max-results cap onto ``payload`` and return it."""
+    """Write the form max-results cap onto ``payload`` and return it."""
     chosen = long_query_max_results(args)
     previous = payload.get("max_results") if isinstance(payload, dict) else None
     if isinstance(payload, dict):
         payload["max_results"] = chosen
     if previous is not None and int(previous) != chosen:
         log(
-            "Long Query mode: max results {} from the query replaced with {}.".format(
+            "Maximum query window: max results {} from the query replaced with {}.".format(
                 previous, chosen
             )
         )
     else:
-        log("Long Query mode: max results {}.".format(chosen))
+        log("Maximum query window: max results {}.".format(chosen))
     return chosen
 
 
 def long_query_window_seconds(days):
-    """Seconds in a Long Query time window. Empty means 7 days."""
+    """Seconds of the maximum Dynamic query window. Empty means 7 days."""
     if days is None or (isinstance(days, str) and not str(days).strip()):
         days = DEFAULT_LONG_QUERY_WINDOW_DAYS
     try:
         amount = float(days)
     except (TypeError, ValueError):
-        raise SystemExit("Long Query time window must be a number of days.")
+        raise SystemExit("Maximum query window duration must be a number of days.")
     if amount <= 0:
-        raise SystemExit("Long Query time window must be greater than 0 days.")
+        raise SystemExit("Maximum query window duration must be greater than 0 days.")
     return amount * 86400.0
+
+
+def opening_window_plan(start, end, max_results, max_span_seconds, floor):
+    """First Dynamic window size and optional maximum duration.
+
+    The first window is 1 hour (or the minimum window, if larger). When
+    ``max_span_seconds`` is set, later windows never grow past that cap,
+    and the first window is also clamped to it. ``max_results`` 0 with no
+    cap still means one query for the whole range.
+    """
+    floor = float(floor)
+    cap = None
+    if max_span_seconds:
+        cap = max(float(max_span_seconds), floor)
+    if int(max_results or 0) == 0 and cap is None:
+        span = max((end - start).total_seconds(), floor)
+    else:
+        span = max(float(PROBE_SECONDS), floor)
+        if cap is not None:
+            span = min(span, cap)
+    return span, cap
 
 
 def resolved_min_window_seconds(value):
@@ -3157,6 +3303,71 @@ def smaller_window_seconds(actual_span, floor):
     if nxt >= actual - 0.5:
         return None
     return nxt
+
+
+def next_window_from_density(actual_span, count, max_results, floor, cap=None):
+    """Size the next slice from this window's flow count.
+
+    Aim at ``TARGET_FILL_RATIO`` of ``max_results``. Empty windows grow
+    (double, at least the short-mode probe). Count at or over the cap is
+    not handled here; the caller halves those.
+    """
+    floor = float(floor)
+    actual = max(float(actual_span), floor)
+    if int(max_results or 0) <= 0:
+        nxt = actual
+    elif int(count or 0) <= 0:
+        nxt = max(actual * 2.0, float(PROBE_SECONDS), floor)
+    else:
+        nxt = actual * (float(max_results) * TARGET_FILL_RATIO) / float(count)
+        nxt = max(nxt, floor)
+    if cap is not None:
+        nxt = min(nxt, float(cap))
+    return nxt
+
+
+def query_range_progress(
+    start,
+    end,
+    collected_seconds,
+    span,
+    windows_run,
+    floor,
+    in_flight=0,
+    query_mode=None,
+):
+    """Approximate completion from collected time versus the requested range."""
+    total = 0.0
+    if start is not None and end is not None:
+        try:
+            total = max(0.0, (end - start).total_seconds())
+        except TypeError:
+            total = 0.0
+    collected = max(0.0, min(total, float(collected_seconds or 0)))
+    if total <= 0:
+        percent = 100.0 if int(windows_run or 0) else 0.0
+    else:
+        percent = min(100.0, 100.0 * collected / total)
+    remaining_seconds = max(0.0, total - collected)
+    span = max(float(span or 0), float(floor or MIN_SPLIT_SECONDS))
+    remaining_windows = 0
+    if remaining_seconds > 0 and span > 0:
+        remaining_windows = int(math.ceil(remaining_seconds / span))
+    not_requested = max(0, remaining_windows - int(in_flight or 0))
+    mode = query_mode or "short"
+    return {
+        "query_mode": mode,
+        "complete_percent": round(percent, 1),
+        "windows_run": int(windows_run or 0),
+        "windows_remaining": not_requested,
+        "windows_total": int(windows_run or 0) + remaining_windows,
+        "window_seconds": span,
+        "window_label": _format_window_span(span),
+        "range_seconds": total,
+        "collected_seconds": collected,
+        "range_start": format_payload_when(start) if start is not None else None,
+        "range_end": format_payload_when(end) if end is not None else None,
+    }
 
 
 def _format_window_span(seconds):
@@ -3285,6 +3496,7 @@ def _query_window_parallel(
     parallel,
     window_save_dir,
     min_window_seconds=None,
+    stream_state=None,
 ):
     """Run up to ``parallel`` windows at once.
 
@@ -3292,12 +3504,28 @@ def _query_window_parallel(
     every window still to run. Each accepted window is saved immediately.
     """
 
-    def _progress(flow_count, windows_run, status_detail=None):
+    def _progress(flow_count, windows_run, status_detail=None, window_flows=None, thread_event=None):
         if not progress_callback:
             return
         payload = {"flow_count": flow_count, "windows_run": windows_run}
         if status_detail:
             payload["status_detail"] = status_detail
+        if window_flows:
+            payload["window_flows"] = window_flows
+        if thread_event:
+            payload["thread_event"] = thread_event
+        payload.update(
+            query_range_progress(
+                start,
+                end,
+                state.get("collected_span"),
+                state.get("span"),
+                windows_run,
+                floor,
+                in_flight=len(inflight),
+                query_mode="short",
+            )
+        )
         try:
             progress_callback(payload)
         except Exception as exc:
@@ -3314,15 +3542,9 @@ def _query_window_parallel(
         )
 
     floor = resolved_min_window_seconds(min_window_seconds)
-    cap = None
-    if initial_span_seconds:
-        cap = max(float(initial_span_seconds), floor)
-    if cap is not None:
-        span = cap
-    elif max_results == 0:
-        span = max((end - start).total_seconds(), floor)
-    else:
-        span = max(float(PROBE_SECONDS), floor)
+    span, cap = opening_window_plan(
+        start, end, max_results, initial_span_seconds, floor
+    )
     state = {
         "span": span,
         "cap": cap,
@@ -3334,6 +3556,7 @@ def _query_window_parallel(
         "saved": 0,
         "stop": None,
         "next_thread": 1,
+        "collected_span": 0.0,
     }
     pending = [(start, end)]
     inflight = []
@@ -3356,7 +3579,7 @@ def _query_window_parallel(
         return rows
 
     def _save(owned, window_start, window_end):
-        if not window_save_dir:
+        if not window_save_dir or stream_state is not None:
             return
         state["saved"] += 1
         save_window_flows(
@@ -3397,18 +3620,24 @@ def _query_window_parallel(
         try:
             with use_log_label(job.get("thread_label")):
                 with use_http_retry_attempts(attempts):
-                    job["flows"] = fetch_window(
-                        config,
-                        session_login_username,
-                        login_session_token,
-                        base_payload,
-                        job["start"],
-                        job["pce_end"],
-                        max_results,
-                        timeouts,
-                        cancel_check=cancel_check,
-                        on_job=on_job,
-                    )
+                    with use_http_status_callback(
+                        lambda value, current=job: _note_job_http(current, value),
+                        on_phase=lambda value, current=job: _note_job_phase(
+                            current, value
+                        ),
+                    ):
+                        job["flows"] = fetch_window(
+                            config,
+                            session_login_username,
+                            login_session_token,
+                            base_payload,
+                            job["start"],
+                            job["pce_end"],
+                            max_results,
+                            timeouts,
+                            cancel_check=cancel_check,
+                            on_job=on_job,
+                        )
         except TrafficQueryKilled:
             job["killed"] = True
         except TrafficQueryCancelled:
@@ -3416,11 +3645,75 @@ def _query_window_parallel(
         except Exception as exc:
             job["error"] = exc
 
+    def _kept_count():
+        if stream_state is not None:
+            return int(stream_state.get("count") or 0)
+        return sum(len(rows) for _when, rows in state["kept"])
+
+    def _job_thread_event(job, status, rows=0, detail=""):
+        return build_thread_event(
+            job.get("thread_label") or "Thread",
+            status,
+            window_start=job.get("start"),
+            window_end=job.get("pce_end"),
+            started_at=job.get("started_at"),
+            rows=rows,
+            detail=detail,
+            thread_id=job.get("thread_id"),
+            http_status=job.get("http_status") or "",
+            phase=job.get("phase") or "",
+        )
+
+    def _emit_job_live(job):
+        _progress(
+            _kept_count(),
+            state["windows_run"],
+            thread_event=_job_thread_event(
+                job, "running", 0, "Fetching Explorer window"
+            ),
+        )
+
+    def _note_job_http(job, value):
+        text = str(value or "").strip()
+        if not text or job.get("http_status") == text:
+            return
+        job["http_status"] = text
+        _emit_job_live(job)
+
+    def _note_job_phase(job, value):
+        text = str(value or "").strip()
+        if not text or job.get("phase") == text:
+            return
+        job["phase"] = text
+        _emit_job_live(job)
+
     def _accept(job, owned):
-        state["kept"].append((job["start"], owned))
         state["windows_run"] += 1
+        state["collected_span"] = float(state.get("collected_span") or 0) + float(
+            job.get("actual_span") or 0
+        )
+        if stream_state is not None:
+            fresh = _stream_window(stream_state, owned)
+            _save(fresh, job["start"], job["pce_end"])
+            _progress(
+                _kept_count(),
+                state["windows_run"],
+                window_flows=fresh,
+                thread_event=_job_thread_event(
+                    job, "completed", len(fresh), "Window collected"
+                ),
+            )
+            job["flows"] = None
+            return
+        state["kept"].append((job["start"], owned))
         _save(owned, job["start"], job["pce_end"])
-        _progress(sum(len(rows) for _when, rows in state["kept"]), state["windows_run"])
+        _progress(
+            _kept_count(),
+            state["windows_run"],
+            thread_event=_job_thread_event(
+                job, "completed", len(owned or []), "Window collected"
+            ),
+        )
 
     def _on_killed(job):
         half = smaller_window_seconds(job["actual_span"], floor)
@@ -3449,18 +3742,31 @@ def _query_window_parallel(
         )
         log(message)
         _progress(
-            sum(len(rows) for _when, rows in state["kept"]),
+            _kept_count(),
             state["windows_run"],
             message,
+            thread_event=_job_thread_event(job, "killed", 0, message),
         )
 
     def _on_result(job):
         if job.get("cancelled"):
             state["stop"] = "cancel"
+            _progress(
+                _kept_count(),
+                state["windows_run"],
+                thread_event=_job_thread_event(job, "cancelled", 0, "Stop requested"),
+            )
             return
         if job.get("error") is not None:
             if state["stop"] is None:
                 state["stop"] = job["error"]
+            _progress(
+                _kept_count(),
+                state["windows_run"],
+                thread_event=_job_thread_event(
+                    job, "error", 0, str(job.get("error") or "Window failed")
+                ),
+            )
             return
         if job.get("killed"):
             _on_killed(job)
@@ -3468,6 +3774,11 @@ def _query_window_parallel(
         flows = job.get("flows")
         if flows is None:
             state["stop"] = "failed"
+            _progress(
+                _kept_count(),
+                state["windows_run"],
+                thread_event=_job_thread_event(job, "error", 0, "Window failed"),
+            )
             return
         count = len(flows)
         owned = flows_owned_by_window(
@@ -3486,27 +3797,29 @@ def _query_window_parallel(
             actual = job["actual_span"]
             if state["sticky"]:
                 return
-            if max_results > 0 and count > 0 and actual > 0:
-                fill = 1.0 if state["probe"] else TARGET_FILL_RATIO
-                state["span"] = _limit(actual * (max_results * fill) / float(count))
-                state["probe"] = False
-                log(
-                    "  Density {:.1f} flows/min; next window {} "
-                    "(aim {:.0f}% of {})".format(
-                        count / (actual / 60.0),
-                        _format_window_span(state["span"]),
-                        fill * 100.0,
-                        max_results,
+            if max_results > 0 and actual > 0:
+                state["span"] = _limit(
+                    next_window_from_density(
+                        actual, count, max_results, floor, state["cap"]
                     )
                 )
-            elif count == 0:
-                state["span"] = _limit(max(actual * 2.0, float(PROBE_SECONDS)))
                 state["probe"] = False
-                log(
-                    "  Empty window; expanding next to {}".format(
-                        _format_window_span(state["span"])
+                if count > 0:
+                    log(
+                        "  Density {:.1f} flows/min; next window {} "
+                        "(aim {:.0f}% of {})".format(
+                            count / (actual / 60.0),
+                            _format_window_span(state["span"]),
+                            TARGET_FILL_RATIO * 100.0,
+                            max_results,
+                        )
                     )
-                )
+                else:
+                    log(
+                        "  Empty window; expanding next to {}".format(
+                            _format_window_span(state["span"])
+                        )
+                    )
             if cancel_check and cancel_check():
                 state["stop"] = "cancel"
             return
@@ -3538,6 +3851,16 @@ def _query_window_parallel(
                 count, _format_window_span(state["span"])
             )
         )
+        _progress(
+            _kept_count(),
+            state["windows_run"],
+            thread_event=_job_thread_event(
+                job,
+                "truncated",
+                count,
+                "Hit max results; retrying a smaller window",
+            ),
+        )
 
     def _wait_one():
         while inflight:
@@ -3557,12 +3880,22 @@ def _query_window_parallel(
                 if job is None:
                     break
                 job["thread_label"] = "Thread {}".format(state["next_thread"])
+                job["thread_id"] = job["thread_label"]
+                job["started_at"] = utc_now_iso()
+                job["phase"] = "requested"
                 state["next_thread"] += 1
                 thread = threading.Thread(
                     target=_worker, args=(job,), name=job["thread_label"]
                 )
                 thread.start()
                 inflight.append((thread, job))
+                _progress(
+                    _kept_count(),
+                    state["windows_run"],
+                    thread_event=_job_thread_event(
+                        job, "running", 0, "Fetching Explorer window"
+                    ),
+                )
         if not inflight:
             break
         waited = _wait_one()
@@ -3577,8 +3910,10 @@ def _query_window_parallel(
                     )
                     if max_results == 0 or len(job["flows"]) < max_results:
                         _accept(job, owned)
+                job["flows"] = None
                 continue
             _on_result(job)
+            job["flows"] = None
 
     chunks = _chunks()
     if state["stop"] == "cancel" or (cancel_check and cancel_check()):
@@ -3608,13 +3943,14 @@ def query_window(
     parallel=1,
     window_save_dir=None,
     min_window_seconds=None,
+    stream_state=None,
 ):
     """Walk ``[start, end]`` in density-sized windows.
 
-    The first window is 1 minute, unless ``initial_span_seconds`` is set
-    (Long Query mode). Its flow count sizes the next duration as
-    ``max_results / count`` minutes, and a Long Query window never grows
-    past that starting size. A truncated window is halved and retried
+    Dynamic query mode starts at 1 hour. ``initial_span_seconds`` is an
+    optional maximum duration: later windows never grow past it. Its flow
+    count sizes the next duration toward 85% of ``max_results``. A
+    truncated window is halved and retried
     from the same cursor (truncated rows are discarded) down to the minimum
     window, not to 1 second. A killed window is halved the same way, and that smaller
     size is kept for the rest of the run. Each good window updates the
@@ -3622,9 +3958,9 @@ def query_window(
     killed query has fixed the size. Adjacent windows do not share a second;
     each flow is kept only in the window of its ``first_detected``.
 
-    ``max_results`` 0 means no cap. Without a Long Query window a single
+    ``max_results`` 0 means no flow cap. Without a maximum window a single
     query is run and never split, unless the PCE kills it. With one, the
-    period is still walked in windows of that size.
+    period is walked in Dynamic windows that never grow past that size.
     ``parallel`` above 1 runs that many windows at the same time.
     Returns ``(flows, windows_run, truncated_unsplittable)``.
     """
@@ -3646,14 +3982,31 @@ def query_window(
             parallel,
             window_save_dir,
             min_window_seconds,
+            stream_state,
         )
 
-    def _progress(flow_count, windows_run, status_detail=None):
+    def _progress(flow_count, windows_run, status_detail=None, window_flows=None, thread_event=None):
         if not progress_callback:
             return
         payload = {"flow_count": flow_count, "windows_run": windows_run}
         if status_detail:
             payload["status_detail"] = status_detail
+        if window_flows:
+            payload["window_flows"] = window_flows
+        if thread_event:
+            payload["thread_event"] = thread_event
+        payload.update(
+            query_range_progress(
+                start,
+                end,
+                plan.get("collected_span"),
+                plan.get("span"),
+                windows_run,
+                floor,
+                in_flight=int(plan.get("in_flight") or 0),
+                query_mode="short",
+            )
+        )
         try:
             progress_callback(payload)
         except Exception as exc:
@@ -3673,7 +4026,7 @@ def query_window(
 
     def _save(owned, window_start, window_end):
         nonlocal saved_index
-        if not window_save_dir:
+        if not window_save_dir or stream_state is not None:
             return
         saved_index += 1
         save_window_flows(
@@ -3689,31 +4042,98 @@ def query_window(
         )
 
     floor = resolved_min_window_seconds(min_window_seconds)
-    window_cap = None
-    if initial_span_seconds:
-        window_cap = max(float(initial_span_seconds), floor)
+    opening_span, window_cap = opening_window_plan(
+        start, end, max_results, initial_span_seconds, floor
+    )
+    plan = {
+        "collected_span": 0.0,
+        "span": opening_span,
+        "in_flight": 0,
+    }
 
     if max_results == 0 and window_cap is None:
         if cancel_check and cancel_check():
             _raise_cancelled([], 0, 0)
-        try:
-            flows = fetch_window(
-                config,
-                session_login_username,
-                login_session_token,
-                base_payload,
-                start,
-                end,
-                max_results,
-                timeouts,
-                cancel_check=cancel_check,
-                on_job=on_job,
+        started = utc_now_iso()
+
+        def _emit_trace(trace):
+            _progress(
+                0,
+                0,
+                thread_event=build_thread_event(
+                    "Thread 1",
+                    "running",
+                    window_start=start,
+                    window_end=end,
+                    started_at=started,
+                    detail="Fetching Explorer window",
+                    http_status=trace.get("http_status") or "",
+                    phase=trace.get("phase") or "",
+                ),
             )
+
+        last_trace, on_http, on_phase = _query_trace_tracker(_emit_trace)
+        last_trace["phase"] = "requested"
+        _progress(
+            0,
+            0,
+            thread_event=build_thread_event(
+                "Thread 1",
+                "running",
+                window_start=start,
+                window_end=end,
+                started_at=started,
+                detail="Fetching Explorer window",
+                phase="requested",
+            ),
+        )
+        try:
+            with use_http_status_callback(on_http, on_phase=on_phase):
+                flows = fetch_window(
+                    config,
+                    session_login_username,
+                    login_session_token,
+                    base_payload,
+                    start,
+                    end,
+                    max_results,
+                    timeouts,
+                    cancel_check=cancel_check,
+                    on_job=on_job,
+                )
         except TrafficQueryCancelled:
+            _progress(
+                0,
+                0,
+                thread_event=build_thread_event(
+                    "Thread 1",
+                    "cancelled",
+                    window_start=start,
+                    window_end=end,
+                    started_at=started,
+                    detail="Stop requested",
+                    http_status=last_trace["http_status"],
+                    phase=last_trace["phase"],
+                ),
+            )
             _raise_cancelled([], 0, 0)
         except TrafficQueryKilled:
             whole = (end - start).total_seconds()
             half = smaller_window_seconds(whole, floor)
+            _progress(
+                0,
+                0,
+                thread_event=build_thread_event(
+                    "Thread 1",
+                    "killed",
+                    window_start=start,
+                    window_end=end,
+                    started_at=started,
+                    detail=_killed_message(whole, half) if half is not None else "Query killed",
+                    http_status=last_trace["http_status"],
+                    phase=last_trace["phase"],
+                ),
+            )
             if half is None:
                 raise ValueError(
                     "Traffic query was killed on a {} window and cannot be "
@@ -3739,21 +4159,91 @@ def query_window(
                 parallel=parallel,
                 window_save_dir=window_save_dir,
                 min_window_seconds=floor,
+                stream_state=stream_state,
             )
         if flows is None:
+            _progress(
+                0,
+                0,
+                thread_event=build_thread_event(
+                    "Thread 1",
+                    "error",
+                    window_start=start,
+                    window_end=end,
+                    started_at=started,
+                    detail="Window failed",
+                    http_status=last_trace["http_status"],
+                    phase=last_trace["phase"],
+                ),
+            )
             return None, 0, 0
         log("  -> {} flows".format(len(flows)))
         _save(flows, start, end)
-        _progress(len(flows), 1)
+        plan["collected_span"] = (end - start).total_seconds()
+        plan["in_flight"] = 0
+        if stream_state is not None:
+            fresh = _stream_window(stream_state, flows)
+            _progress(
+                int(stream_state.get("count") or 0),
+                1,
+                window_flows=fresh,
+                thread_event=build_thread_event(
+                    "Thread 1",
+                    "completed",
+                    window_start=start,
+                    window_end=end,
+                    started_at=started,
+                    rows=len(fresh),
+                    detail="Window collected",
+                    http_status=last_trace["http_status"],
+                    phase=last_trace["phase"],
+                ),
+            )
+            return [], 1, 0
+        _progress(
+            len(flows),
+            1,
+            thread_event=build_thread_event(
+                "Thread 1",
+                "completed",
+                window_start=start,
+                window_end=end,
+                started_at=started,
+                rows=len(flows),
+                detail="Window collected",
+                http_status=last_trace["http_status"],
+                    phase=last_trace["phase"],
+            ),
+        )
         return flows, 1, 0
 
     chunks = []
     windows_run = 0
     truncated_unsplittable = 0
     cursor = start
-    next_span = (
-        window_cap if window_cap is not None else max(float(PROBE_SECONDS), floor)
-    )
+
+    def _kept_count():
+        if stream_state is not None:
+            return int(stream_state.get("count") or 0)
+        return len(chunks)
+
+    def _keep(owned, status_detail=None, thread_event=None):
+        if stream_state is None:
+            chunks.extend(owned)
+            _progress(len(chunks), windows_run, status_detail, thread_event=thread_event)
+            return
+        fresh = _stream_window(stream_state, owned)
+        if thread_event is not None:
+            thread_event = dict(thread_event)
+            thread_event["rows"] = len(fresh)
+        _progress(
+            int(stream_state.get("count") or 0),
+            windows_run,
+            status_detail,
+            window_flows=fresh,
+            thread_event=thread_event,
+        )
+    next_span = opening_span
     is_probe = window_cap is None
     range_window = 1
     attempt = 1
@@ -3781,37 +4271,108 @@ def query_window(
             else end + timedelta(seconds=1)
         )
         is_first_window = cursor == start
+        cap_note = ""
         if window_cap is not None:
-            status = (
-                "Long Query mode: window {}{} (time window {}, this slice {}). {} .. {}".format(
-                    range_window,
-                    "" if attempt == 1 else ", attempt {}".format(attempt),
-                    _format_window_span(window_cap),
-                    _format_window_span(actual_span),
-                    format_payload_when(cursor),
-                    format_payload_when(pce_end),
-                )
+            cap_note = "maximum window {}, ".format(_format_window_span(window_cap))
+        status = (
+            "Dynamic query mode: window {}{} ({}this slice {}). {} .. {}".format(
+                range_window,
+                "" if attempt == 1 else ", attempt {}".format(attempt),
+                cap_note,
+                _format_window_span(actual_span),
+                format_payload_when(cursor),
+                format_payload_when(pce_end),
             )
-            log(status)
-            _progress(len(chunks), windows_run, status)
+        )
+        log(status)
+        plan["span"] = next_span
+        plan["in_flight"] = 1
+        thread_name = "Thread {}".format(range_window)
+        if attempt > 1:
+            thread_name = "{} attempt {}".format(thread_name, attempt)
+        thread_started = utc_now_iso()
+
+        def _emit_trace(trace):
+            _progress(
+                _kept_count(),
+                windows_run,
+                thread_event=build_thread_event(
+                    thread_name,
+                    "running",
+                    window_start=cursor,
+                    window_end=pce_end,
+                    started_at=thread_started,
+                    detail="Fetching Explorer window",
+                    http_status=trace.get("http_status") or "",
+                    phase=trace.get("phase") or "",
+                ),
+            )
+
+        last_trace, on_http, on_phase = _query_trace_tracker(_emit_trace)
+        last_trace["phase"] = "requested"
+        _progress(
+            _kept_count(),
+            windows_run,
+            status,
+            thread_event=build_thread_event(
+                thread_name,
+                "running",
+                window_start=cursor,
+                window_end=pce_end,
+                started_at=thread_started,
+                detail="Fetching Explorer window",
+                phase="requested",
+            ),
+        )
 
         try:
-            flows = fetch_window(
-                config,
-                session_login_username,
-                login_session_token,
-                base_payload,
-                cursor,
-                pce_end,
-                max_results,
-                timeouts,
-                cancel_check=cancel_check,
-                on_job=on_job,
-            )
+            with use_http_status_callback(on_http, on_phase=on_phase):
+                flows = fetch_window(
+                    config,
+                    session_login_username,
+                    login_session_token,
+                    base_payload,
+                    cursor,
+                    pce_end,
+                    max_results,
+                    timeouts,
+                    cancel_check=cancel_check,
+                    on_job=on_job,
+                )
         except TrafficQueryCancelled:
+            _progress(
+                _kept_count(),
+                windows_run,
+                thread_event=build_thread_event(
+                    thread_name,
+                    "cancelled",
+                    window_start=cursor,
+                    window_end=pce_end,
+                    started_at=thread_started,
+                    detail="Stop requested",
+                    http_status=last_trace["http_status"],
+                    phase=last_trace["phase"],
+                ),
+            )
             _raise_cancelled(chunks, windows_run, truncated_unsplittable)
         except TrafficQueryKilled:
             next_span = smaller_window_seconds(actual_span, floor)
+            killed_detail = _killed_message(actual_span, next_span) if next_span is not None else "Query killed"
+            _progress(
+                _kept_count(),
+                windows_run,
+                killed_detail,
+                thread_event=build_thread_event(
+                    thread_name,
+                    "killed",
+                    window_start=cursor,
+                    window_end=pce_end,
+                    started_at=thread_started,
+                    detail=killed_detail,
+                    http_status=last_trace["http_status"],
+                    phase=last_trace["phase"],
+                ),
+            )
             if next_span is None:
                 raise ValueError(
                     "Traffic query was killed on a {} window and cannot be "
@@ -3822,12 +4383,28 @@ def query_window(
                 )
             window_cap = next_span
             log(_killed_message(actual_span, next_span))
-            _progress(len(chunks), windows_run, _killed_message(actual_span, next_span))
+            plan["in_flight"] = 0
+            plan["span"] = next_span
             is_probe = False
             attempt += 1
             continue
         windows_run += 1
+        plan["in_flight"] = 0
         if flows is None:
+            _progress(
+                _kept_count(),
+                windows_run,
+                thread_event=build_thread_event(
+                    thread_name,
+                    "error",
+                    window_start=cursor,
+                    window_end=pce_end,
+                    started_at=thread_started,
+                    detail="Window failed",
+                    http_status=last_trace["http_status"],
+                    phase=last_trace["phase"],
+                ),
+            )
             return None, windows_run, truncated_unsplittable
 
         count = len(flows)
@@ -3844,31 +4421,47 @@ def query_window(
             log("  -> {} flows".format(count))
 
         if max_results == 0 or count < max_results:
-            chunks.extend(owned)
             _save(owned, cursor, pce_end)
-            _progress(len(chunks), windows_run)
-            if max_results > 0 and count > 0 and actual_span > 0:
-                fill = 1.0 if is_probe else TARGET_FILL_RATIO
-                next_span = actual_span * (max_results * fill) / float(count)
-                next_span = _limit_span(next_span)
-                log(
-                    "  Density {:.1f} flows/min; next window {} "
-                    "(aim {:.0f}% of {})".format(
-                        count / (actual_span / 60.0),
-                        _format_window_span(next_span),
-                        fill * 100.0,
-                        max_results,
-                    )
-                )
-            elif count == 0:
+            plan["collected_span"] = float(plan.get("collected_span") or 0) + float(
+                actual_span
+            )
+            _keep(
+                owned,
+                thread_event=build_thread_event(
+                    thread_name,
+                    "completed",
+                    window_start=cursor,
+                    window_end=pce_end,
+                    started_at=thread_started,
+                    rows=len(owned or []),
+                    detail="Window collected",
+                    http_status=last_trace["http_status"],
+                    phase=last_trace["phase"],
+                ),
+            )
+            if max_results > 0 and actual_span > 0:
                 next_span = _limit_span(
-                    max(actual_span * 2.0, float(PROBE_SECONDS))
-                )
-                log(
-                    "  Empty window; expanding next to {}".format(
-                        _format_window_span(next_span)
+                    next_window_from_density(
+                        actual_span, count, max_results, floor, window_cap
                     )
                 )
+                plan["span"] = next_span
+                if count > 0:
+                    log(
+                        "  Density {:.1f} flows/min; next window {} "
+                        "(aim {:.0f}% of {})".format(
+                            count / (actual_span / 60.0),
+                            _format_window_span(next_span),
+                            TARGET_FILL_RATIO * 100.0,
+                            max_results,
+                        )
+                    )
+                else:
+                    log(
+                        "  Empty window; expanding next to {}".format(
+                            _format_window_span(next_span)
+                        )
+                    )
             else:
                 next_span = _limit_span(window_cap or actual_span)
             cursor = next_cursor
@@ -3888,12 +4481,28 @@ def query_window(
                     _format_window_span(floor),
                 )
             )
-            chunks.extend(owned)
             _save(owned, cursor, pce_end)
             truncated_unsplittable += 1
-            _progress(len(chunks), windows_run)
+            plan["collected_span"] = float(plan.get("collected_span") or 0) + float(
+                actual_span
+            )
+            _keep(
+                owned,
+                thread_event=build_thread_event(
+                    thread_name,
+                    "completed",
+                    window_start=cursor,
+                    window_end=pce_end,
+                    started_at=thread_started,
+                    rows=len(owned or []),
+                    detail="Window collected",
+                    http_status=last_trace["http_status"],
+                    phase=last_trace["phase"],
+                ),
+            )
             cursor = next_cursor
             next_span = floor
+            plan["span"] = next_span
             is_probe = False
             range_window += 1
             attempt = 1
@@ -3902,6 +4511,21 @@ def query_window(
             "  Truncated at {} flows; halving window to {}".format(
                 count, _format_window_span(next_span)
             )
+        )
+        _progress(
+            _kept_count(),
+            windows_run,
+            thread_event=build_thread_event(
+                thread_name,
+                "truncated",
+                window_start=cursor,
+                window_end=pce_end,
+                started_at=thread_started,
+                rows=count,
+                detail="Hit max results; retrying a smaller window",
+                http_status=last_trace["http_status"],
+                    phase=last_trace["phase"],
+            ),
         )
         is_probe = False
         attempt += 1
@@ -3975,9 +4599,64 @@ def execute_traffic_query(
         "download_timeout": args.download_timeout,
     }
 
+    def _note(message, flow_count=0, windows_run=0):
+        log(message)
+        if not progress_callback:
+            return
+        try:
+            progress_callback(
+                {
+                    "status_detail": message,
+                    "flow_count": flow_count,
+                    "windows_run": windows_run,
+                }
+            )
+        except Exception as exc:
+            log("progress_callback failed: {}".format(exc))
+
+    def _setup(phase, detail):
+        log(detail)
+        if not progress_callback:
+            return
+        try:
+            progress_callback(
+                {
+                    "status_detail": detail,
+                    "thread_event": build_thread_event(
+                        "Setup",
+                        "running",
+                        detail=detail,
+                        thread_id="setup",
+                        phase=phase,
+                    ),
+                }
+            )
+        except Exception as exc:
+            log("progress_callback failed: {}".format(exc))
+
+    def _finish_setup(detail="Starting Explorer windows"):
+        if not progress_callback:
+            return
+        try:
+            progress_callback(
+                {
+                    "status_detail": detail,
+                    "thread_event": build_thread_event(
+                        "Setup",
+                        "completed",
+                        detail=detail,
+                        thread_id="setup",
+                        phase="query_completed",
+                    ),
+                }
+            )
+        except Exception as exc:
+            log("progress_callback failed: {}".format(exc))
+
     if cancel_check and cancel_check():
         raise TrafficQueryCancelled("Traffic query cancelled")
 
+    _setup("requested", "Signing in to the PCE")
     config = get_credentials_and_config()
     session_login_username, login_session_token, base_api_url = (
         authenticate_and_get_tokens(config)
@@ -3991,11 +4670,14 @@ def execute_traffic_query(
     extra_label_keys = set()
     explicit_payload = bool(getattr(args, "payload_file", None))
     if explicit_payload:
+        _setup("waiting", "Reading the Explorer query")
         payload = load_payload_file(args.payload_file)
         if ensure_long_query_mode(args):
             log(
-                "Long Query mode is on. Time window {}. "
-                "The custom query is kept and split across its start and end.".format(
+                "Maximum query window {}. "
+                "Dynamic query mode still starts at 1 hour and will not "
+                "grow past that cap. The custom query is kept and split "
+                "across its start and end.".format(
                     _format_window_span(
                         long_query_window_seconds(
                             getattr(args, "long_query_window", None)
@@ -4101,6 +4783,7 @@ def execute_traffic_query(
     if cancel_check and cancel_check():
         raise TrafficQueryCancelled("Traffic query cancelled")
 
+    _setup("waiting", "Loading label names")
     dimension_map = fetch_label_dimension_map(
         config,
         session_login_username,
@@ -4124,21 +4807,6 @@ def execute_traffic_query(
         initial_span = long_query_window_seconds(
             getattr(args, "long_query_window", None)
         )
-
-    def _note(message, flow_count=0, windows_run=0):
-        log(message)
-        if not progress_callback:
-            return
-        try:
-            progress_callback(
-                {
-                    "status_detail": message,
-                    "flow_count": flow_count,
-                    "windows_run": windows_run,
-                }
-            )
-        except Exception as exc:
-            log("progress_callback failed: {}".format(exc))
 
     def _finalize(flows, windows_run, truncated_unsplittable, duplicates, cancelled=False):
         if cancel_check and cancel_check() and not cancelled:
@@ -4170,10 +4838,43 @@ def execute_traffic_query(
             raise TrafficQueryCancelled("Traffic query cancelled", partial=result)
         return result
 
+    stream_state = None
+    if getattr(args, "stream_windows", False):
+        stream_state = {"count": 0, "duplicates": 0, "seen": set()}
+
+    def emit_progress(payload):
+        if not progress_callback:
+            return
+        try:
+            if isinstance(payload, dict) and payload.get("window_flows") is not None:
+                payload = dict(payload)
+                payload.setdefault("dimension_map", dimension_map)
+                payload.setdefault("extra_label_keys", list(extra_label_keys))
+            progress_callback(payload)
+        except Exception as exc:
+            log("progress_callback failed: {}".format(exc))
+
+    def _merged(raw_flows):
+        if stream_state is not None:
+            return [], int(stream_state.get("duplicates") or 0)
+        return merge_flow_chunks(raw_flows)
+
+    def _done(flows, windows_run, truncated_unsplittable, duplicates, cancelled=False):
+        result = _finalize(
+            flows, windows_run, truncated_unsplittable, duplicates, cancelled=cancelled
+        )
+        if stream_state is not None:
+            result["streamed"] = True
+            result["flow_count"] = int(stream_state.get("count") or 0)
+            result["duplicates"] = int(stream_state.get("duplicates") or 0)
+            result["flows"] = []
+        _clear_stream_state(stream_state)
+        return result
+
     floor = resolved_min_window_seconds(getattr(args, "minimum_window", None))
     if initial_span is not None and floor > float(initial_span) + 0.5:
         raise SystemExit(
-            "Minimum window {} is larger than the long query window {}.".format(
+            "Minimum window {} is larger than the maximum query window {}.".format(
                 _format_window_span(floor),
                 _format_window_span(initial_span),
             )
@@ -4190,60 +4891,71 @@ def execute_traffic_query(
     log("Minimum window: {}.".format(_format_window_span(floor)))
 
     try:
-        if long_query and start is not None and end is not None:
-            if end <= start:
-                raise SystemExit("end_date must be after start_date")
-            _note(
-                "Long Query mode: time window {}. Max results {}. Overall range {} .. {}.".format(
-                    _format_window_span(initial_span),
-                    max_results,
-                    format_payload_when(start),
-                    format_payload_when(end),
-                )
-            )
-            raw_flows, windows_run, truncated_unsplittable = query_window(
-                config,
-                session_login_username,
-                login_session_token,
-                payload,
-                start,
-                end,
-                max_results,
-                timeouts,
-                cancel_check=cancel_check,
-                on_job=on_job,
-                progress_callback=progress_callback,
-                initial_span_seconds=initial_span,
-                parallel=parallel,
-                window_save_dir=save_dir,
-                min_window_seconds=floor,
-            )
-            if raw_flows is None:
-                raise ValueError("Traffic query failed")
-            flows, duplicates = merge_flow_chunks(raw_flows)
-        elif explicit_payload or start is None or end is None:
+        if start is None or end is None:
             if long_query:
                 _note(
-                    "Long Query mode: time window {}. "
+                    "Maximum query window {}. "
                     "The query has no start_date and end_date, so it runs once.".format(
                         _format_window_span(initial_span)
                     )
                 )
             elif explicit_payload:
-                log("Running the supplied query payload as-is.")
-            else:
-                log("Payload has no start_date/end_date; running a single query.")
-            try:
-                flows = run_traffic_query(
-                    config,
-                    session_login_username,
-                    login_session_token,
-                    payload,
-                    timeouts,
-                    cancel_check=cancel_check,
-                    on_job=on_job,
+                _note(
+                    "Running the supplied query payload as-is "
+                    "(no time range to split)."
                 )
+            else:
+                _note(
+                    "Payload has no start_date/end_date; running a single query."
+                )
+            _finish_setup("Running one Explorer query")
+            started = utc_now_iso()
+
+            def _emit_single_trace(trace):
+                emit_progress(
+                    {
+                        "thread_event": build_thread_event(
+                            "Thread 1",
+                            "running",
+                            window_start=start,
+                            window_end=end,
+                            started_at=started,
+                            detail="Fetching Explorer window",
+                            http_status=trace.get("http_status") or "",
+                            phase=trace.get("phase") or "",
+                        )
+                    }
+                )
+
+            last_trace, on_http, on_phase = _query_trace_tracker(_emit_single_trace)
+            last_trace["phase"] = "requested"
+            _emit_single_trace(last_trace)
+            try:
+                with use_http_status_callback(on_http, on_phase=on_phase):
+                    flows = run_traffic_query(
+                        config,
+                        session_login_username,
+                        login_session_token,
+                        payload,
+                        timeouts,
+                        cancel_check=cancel_check,
+                        on_job=on_job,
+                    )
             except TrafficQueryKilled:
+                emit_progress(
+                    {
+                        "thread_event": build_thread_event(
+                            "Thread 1",
+                            "killed",
+                            window_start=start,
+                            window_end=end,
+                            started_at=started,
+                            detail="Query killed",
+                            http_status=last_trace["http_status"],
+                            phase=last_trace["phase"],
+                        )
+                    }
+                )
                 if start is None or end is None or end <= start:
                     raise ValueError(
                         "Traffic query was killed and has no time window to split."
@@ -4275,23 +4987,74 @@ def execute_traffic_query(
                     timeouts,
                     cancel_check=cancel_check,
                     on_job=on_job,
-                    progress_callback=progress_callback,
+                    progress_callback=emit_progress,
                     initial_span_seconds=half,
                     parallel=parallel,
                     window_save_dir=save_dir,
                     min_window_seconds=floor,
+                    stream_state=stream_state,
                 )
                 if raw_flows is None:
                     raise ValueError("Traffic query failed")
-                flows, duplicates = merge_flow_chunks(raw_flows)
+                flows, duplicates = _merged(raw_flows)
             else:
                 if flows is None:
                     raise ValueError("Traffic query failed")
-                save_window_flows(save_dir, 1, start, end, flows)
+                emit_progress(
+                    {
+                        "thread_event": build_thread_event(
+                            "Thread 1",
+                            "completed",
+                            window_start=start,
+                            window_end=end,
+                            started_at=started,
+                            rows=len(flows),
+                            detail="Window complete",
+                            http_status=last_trace["http_status"],
+                            phase=last_trace["phase"] or "download_completed",
+                        )
+                    }
+                )
+                if stream_state is None:
+                    save_window_flows(save_dir, 1, start, end, flows)
                 windows_run, truncated_unsplittable, duplicates = 1, 0, 0
+                if stream_state is not None:
+                    fresh = _stream_window(stream_state, flows)
+                    emit_progress(
+                        {
+                            "flow_count": int(stream_state.get("count") or 0),
+                            "windows_run": 1,
+                            "window_flows": fresh,
+                        }
+                    )
+                    flows = []
+                    duplicates = int(stream_state.get("duplicates") or 0)
         else:
             if end <= start:
                 raise SystemExit("end_date must be after start_date")
+            if long_query:
+                _note(
+                    "Dynamic query mode: first window {}. Maximum window {}. "
+                    "Aim {:.0f}% of {}. Overall range {} .. {}.".format(
+                        _format_window_span(PROBE_SECONDS),
+                        _format_window_span(initial_span),
+                        TARGET_FILL_RATIO * 100.0,
+                        max_results,
+                        format_payload_when(start),
+                        format_payload_when(end),
+                    )
+                )
+            else:
+                _note(
+                    "Dynamic query mode: first window {}. Aim {:.0f}% of {}. Overall range {} .. {}.".format(
+                        _format_window_span(PROBE_SECONDS),
+                        TARGET_FILL_RATIO * 100.0,
+                        max_results,
+                        format_payload_when(start),
+                        format_payload_when(end),
+                    )
+                )
+            _finish_setup()
             raw_flows, windows_run, truncated_unsplittable = query_window(
                 config,
                 session_login_username,
@@ -4303,14 +5066,16 @@ def execute_traffic_query(
                 timeouts,
                 cancel_check=cancel_check,
                 on_job=on_job,
-                progress_callback=progress_callback,
+                progress_callback=emit_progress,
+                initial_span_seconds=initial_span,
                 parallel=parallel,
                 window_save_dir=save_dir,
                 min_window_seconds=floor,
+                stream_state=stream_state,
             )
             if raw_flows is None:
                 raise ValueError("Traffic query failed")
-            flows, duplicates = merge_flow_chunks(raw_flows)
+            flows, duplicates = _merged(raw_flows)
     except TrafficQueryCancelled as exc:
         partial = exc.partial or {}
         raw = partial.get("flows") or []
@@ -4318,30 +5083,36 @@ def execute_traffic_query(
         truncated_unsplittable = int(partial.get("truncated_unsplittable") or 0)
         if partial.get("payload") is not None and "dimension_map" in partial:
             # Already a finalized execute result.
+            _clear_stream_state(stream_state)
             raise
-        flows, duplicates = merge_flow_chunks(raw) if raw else ([], 0)
-        return _finalize(
+        if stream_state is not None:
+            flows, duplicates = [], int(stream_state.get("duplicates") or 0)
+        else:
+            flows, duplicates = merge_flow_chunks(raw) if raw else ([], 0)
+        return _done(
             flows, windows_run, truncated_unsplittable, duplicates, cancelled=True
         )
 
     if flows is None:
         raise ValueError("Traffic query failed")
 
-    return _finalize(flows, windows_run, truncated_unsplittable, duplicates)
+    return _done(flows, windows_run, truncated_unsplittable, duplicates)
 
 
 def flows_to_ui_table(result):
     """Turn ``execute_traffic_query`` output into Explorer-CSV columns + rows."""
     flows = result.get("flows") or []
+    streamed = bool(result.get("streamed"))
     label_cols = label_columns(
         flows, result.get("dimension_map") or {}, result.get("extra_label_keys")
     )
     headers = ui_headers(label_cols)
     iplist_index = result.get("iplist_index")
     rows = []
-    for flow in flows:
-        mapped = flow_to_ui_row(flow, label_cols, iplist_index)
-        rows.append([mapped.get(header, "") for header in headers])
+    if not streamed:
+        for flow in flows:
+            mapped = flow_to_ui_row(flow, label_cols, iplist_index)
+            rows.append([mapped.get(header, "") for header in headers])
     warning = None
     truncated = int(result.get("truncated_unsplittable") or 0)
     max_results = result.get("max_results")
@@ -4358,8 +5129,9 @@ def flows_to_ui_table(result):
         "flows": flows,
         "dimension_map": dict(result.get("dimension_map") or {}),
         "extra_label_keys": list(extra_keys),
-        "flow_count": len(flows),
+        "flow_count": int(result.get("flow_count") or 0) if streamed else len(flows),
         "windows_run": result.get("windows_run") or 0,
+        "streamed": streamed,
         "duplicates": result.get("duplicates") or 0,
         "truncated_unsplittable": truncated,
         "start_date": payload.get("start_date"),

@@ -2,7 +2,7 @@
 
 Desktop tools for an Illumio PCE. This checkout includes the workload CSV export, the Explorer traffic report, and the runner that launches them.
 
-The window title is **OP Illumio**. It opens on **OP Illumio - Dashboard**. That page lists the items turned on in UI settings, in the saved order. Each name opens that tab. The list is Workload Export, Traffic Report, and Config.
+The window title is **OP Illumio**. It opens on **OP Illumio - Dashboard**. The Page menu lists that dashboard, Config, the scripts turned on in UI settings, and UI settings. The dashboard lists those pages in the saved order, and each name opens that page. Config has a Read-only tab and an Admin tab.
 
 ## Layout
 

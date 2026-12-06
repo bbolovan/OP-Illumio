@@ -1,21 +1,20 @@
 """Desktop UI to run every read-only reporting driver in ``py_scripts/``.
 
-Each script gets a tab. Parameters come from that script's argparse
-definition (or a note that it takes none). A Saved filters bar on each
-tab loads and saves the current form under
+Each script is a page in the Page menu. Parameters come from that script's
+argparse definition (or a note that it takes none). A Saved filters bar on
+each page loads and saves the current form under
 ``results/<script>/filters/``. The Python interpreter path
-and shared HTTP timeouts sit above the tabs and apply to every run.
+and shared HTTP timeouts sit above the page menu and apply to every run.
 Run starts the driver as a subprocess and streams stdout/stderr into
 the log pane, and into a per-run file under
 ``results/script_runner_ui/logs/<script>_<YYYYMMDD_HHMMSS>_<pid>.log``.
 The status line shows the script's overall completion. A script prints
 ``PROGRESS <done>/<total> <percent>% <action>``. Zero completed actions
 is 0%. Every planned action completed is 100%.
-Every driver reads PCE credentials from the read-only
-``config_readonly/config_readonly.cfg`` account. The Config tab creates and updates that
-file. Privileged scripts that write to the PCE live in
-``py_scripts_admin/`` and have their own runner,
-``py_scripts_admin/admin_script_runner_ui.py``.
+Every reporting driver reads PCE credentials from the read-only
+``config_readonly/config_readonly.cfg`` account. The Config page creates and
+updates that file, and can also save an admin account in
+``config_admin/config_admin.cfg``. OP Illumio - Dashboard is the first page.
 
 Schedule keeps jobs inside this window. When a due time is reached
 the runner starts that script. The runner must stay open; an RDP
@@ -60,11 +59,11 @@ from core_py.functions import (
     get_results_dir,
     run_unique_path,
 )
-from core_py.pce_config_tab import CONFIG_TAB_NAME, PceConfigTab
+from core_py.pce_config_tab import CONFIG_TAB_NAME, DualPceConfigTab
 from core_py.script_docs import (
+    dashboard_blurb,
     load_ui_settings,
     save_ui_settings,
-    script_blurb,
     show_script_readme,
 )
 from core_py.ui_settings_tab import SETTINGS_TAB_NAME, UiSettingsTab
@@ -100,6 +99,10 @@ MISFIRE_SKIP = "skip"
 MISFIRE_RUN = "run"
 UI_BASENAME = os.path.splitext(os.path.basename(THIS_FILE))[0]
 DEFAULT_WINDOW_TITLE = "OP Illumio"
+DASHBOARD_TAB_NAME = "OP Illumio - Dashboard"
+_FIXED_TAB_NAMES = frozenset(
+    {DASHBOARD_TAB_NAME, CONFIG_TAB_NAME, SETTINGS_TAB_NAME}
+)
 SKIP_HELP = frozenset({"-h", "--help"})
 HIDDEN_SCRIPTS = frozenset(
     {
@@ -172,10 +175,9 @@ TIMEOUT_UI_FIELDS = (
     ),
 )
 
-# Tab chrome. macOS Aqua ignores ttk.Notebook.Tab backgrounds, and a single
-# TNotebook.Tab style cannot color tabs individually. The runner therefore
-# hides the native notebook tabs and uses a tk.Label strip instead (tk.Label
-# fills show on Darwin; native tk.Button does not). Lightest blue is tab 1.
+# Page chrome. Native notebook tabs are hidden. The Page menu switches
+# pages. Dashboard buttons still use tk.Label fills (visible on Darwin).
+# Lightest blue is the first dashboard row.
 TAB_BLUE_PALETTE = (
     "#d6eaf8",
     "#aed6f1",
@@ -243,7 +245,7 @@ def tab_hover_bg(bg_hex, fg_hex):
 
 
 def install_hidden_notebook_style(root):
-    """Hide native ttk notebook tabs; ColoredTabBar is the visible chrome."""
+    """Hide native ttk notebook tabs; PageMenu is the visible chrome."""
     style = ttk.Style(root)
     style.layout(HIDDEN_NOTEBOOK_STYLE + ".Tab", [])
     style.configure(HIDDEN_NOTEBOOK_STYLE, tabmargins=0)
@@ -685,6 +687,60 @@ def discover_scripts():
             }
         )
     return scripts
+
+
+def dashboard_script_entries(ui_rows, loaded_basenames):
+    """Pages in UI-settings order, using each row's title.
+
+    The dashboard itself is omitted. Hidden scripts are skipped. Config stays
+    in its saved position. UI settings is last.
+    """
+    loaded = set(loaded_basenames or ())
+    entries = []
+    have_config = False
+    for row in sorted(
+        ui_rows or [],
+        key=lambda item: (item.get("order") or 0, item.get("basename") or ""),
+    ):
+        basename = row.get("basename") or ""
+        if not basename or basename in (DASHBOARD_TAB_NAME, SETTINGS_TAB_NAME):
+            continue
+        title = (row.get("title") or "").strip() or basename
+        if basename == CONFIG_TAB_NAME:
+            entries.append(
+                {
+                    "basename": CONFIG_TAB_NAME,
+                    "title": title or CONFIG_TAB_NAME,
+                    "blurb": dashboard_blurb(CONFIG_TAB_NAME),
+                }
+            )
+            have_config = True
+            continue
+        if not row.get("visible") or basename not in loaded:
+            continue
+        entries.append(
+            {
+                "basename": basename,
+                "title": title,
+                "blurb": dashboard_blurb(basename),
+            }
+        )
+    if not have_config:
+        entries.append(
+            {
+                "basename": CONFIG_TAB_NAME,
+                "title": CONFIG_TAB_NAME,
+                "blurb": dashboard_blurb(CONFIG_TAB_NAME),
+            }
+        )
+    entries.append(
+        {
+            "basename": SETTINGS_TAB_NAME,
+            "title": SETTINGS_TAB_NAME,
+            "blurb": dashboard_blurb(SETTINGS_TAB_NAME),
+        }
+    )
+    return entries
 
 
 # ---------------------------------------------------------------------------
@@ -1138,140 +1194,152 @@ class LabelNameField:
         self._hide()
 
 
-DASHBOARD_TAB_NAME = "OP Illumio - Dashboard"
-
-
-class DashboardTab(ttk.Frame):
-    """Landing page. Lists the scripts UI settings has turned on, in that order."""
-
-    is_config_page = True
-
-    def __init__(self, parent):
-        super().__init__(parent, padding=(12, 10, 12, 12))
-        self.app = None
-        ttk.Label(self, text=DASHBOARD_TAB_NAME, font=("", 16, "bold")).pack(
-            anchor="w", pady=(0, 12)
-        )
-        self._links = ttk.Frame(self)
-        self._links.pack(fill="both", expand=True, anchor="nw")
-
-    def refresh(self, rows):
-        """Rebuild the links from the current UI settings rows."""
-        for child in self._links.winfo_children():
-            child.destroy()
-        app = self.app
-        scripts = {}
-        if app is not None:
-            scripts = {script["basename"]: script for script in app.scripts}
-        enabled = []
-        tabs = getattr(app, "tabs", {}) if app is not None else {}
-        for row in sorted(rows or [], key=lambda item: item["order"]):
-            basename = row.get("basename")
-            if not row.get("visible"):
-                continue
-            if basename == CONFIG_TAB_NAME:
-                if CONFIG_TAB_NAME not in tabs:
-                    continue
-            elif basename not in scripts:
-                continue
-            enabled.append(row)
-        if not enabled:
-            ttk.Label(
-                self._links,
-                text="No scripts are enabled. Turn them on in UI settings.",
-                wraplength=820,
-            ).pack(anchor="w")
-            return
-        for row in enabled:
-            self._add_link(row)
-
-    def _add_link(self, row):
-        basename = row["basename"]
-        title = (row.get("title") or "").strip() or basename
-        line = ttk.Frame(self._links)
-        line.pack(anchor="w", fill="x", pady=3)
-        link = tk.Label(
-            line,
-            text=title,
-            fg="#1a5276",
-            cursor="hand2",
-            font=("", 13, "underline"),
-        )
-        background = ttk.Style().lookup("TFrame", "background")
-        if background:
-            link.configure(bg=background)
-        link.pack(side="left")
-        link.bind("<Button-1>", lambda _event, name=basename: self.open_script(name))
-        blurb = script_blurb(basename)
-        if blurb:
-            ttk.Label(line, text=blurb).pack(side="left", padx=(10, 0))
-
-    def open_script(self, basename):
-        """Switch the runner to the tab for this script."""
-        app = self.app
-        if app is None:
-            return
-        tab = app.tabs.get(basename)
-        if tab is None:
-            return
-        app.notebook.select(tab)
-
-
-class ColoredTabBar(tk.Frame):
-    """Blue tk.Label tab strip that switches a ttk.Notebook.
-
-    Aqua ignores ttk notebook tab fills and native tk.Button backgrounds;
-    tk.Label fills are visible on Darwin and Windows. Selected tabs are
-    sunken and bold; hover slightly shifts the fill.
-    """
+class PageMenu(ttk.Frame):
+    """Dropdown of loaded pages. Replaces the tab strip so the list cannot overflow."""
 
     def __init__(self, parent, names, on_select):
         super().__init__(parent)
         self._on_select = on_select
-        self._items = []
+        self._names = []
+        self._changing = False
+        ttk.Label(self, text="Page").pack(side="left", padx=(0, 8))
+        self._var = tk.StringVar()
+        self._combo = ttk.Combobox(
+            self,
+            textvariable=self._var,
+            state="readonly",
+            width=42,
+        )
+        self._combo.pack(side="left", fill="x", expand=True)
+        self._combo.bind("<<ComboboxSelected>>", self._chosen)
         self.set_names(names, selected=0 if names else None)
 
     def set_names(self, names, selected=None):
-        """Replace the tab labels. ``names[0]`` stays the Config tab."""
-        for widget in self._items:
-            widget.destroy()
-        self._items = []
-        shades = tab_blue_shades(len(names)) if names else []
-        for index, name in enumerate(names):
-            bg = shades[index]
-            fg = tab_label_fg(bg)
-            hover = tab_hover_bg(bg, fg)
-            label = tk.Label(
-                self,
-                text=name,
-                bg=bg,
-                fg=fg,
-                padx=10,
-                pady=6,
-                bd=1,
-                relief="raised",
-                cursor="hand2",
-            )
-            label.pack(side="left", padx=(0, 3), pady=2)
-            label.bind("<Button-1>", lambda _e, i=index: self._click(i))
-            label.bind("<Enter>", lambda _e, w=label, h=hover: w.configure(bg=h))
-            label.bind("<Leave>", lambda _e, w=label, b=bg: w.configure(bg=b))
-            self._items.append(label)
-        if selected is not None and names:
+        """Replace the menu labels. The first label stays the dashboard."""
+        self._names = list(names or [])
+        self._combo.configure(values=self._names)
+        if selected is not None and self._names:
             self.set_selected(selected)
+        elif not self._names:
+            self._changing = True
+            try:
+                self._var.set("")
+            finally:
+                self._changing = False
 
-    def _click(self, index):
-        self.set_selected(index)
+    def _chosen(self, _event=None):
+        if self._changing:
+            return
+        try:
+            index = int(self._combo.current())
+        except (tk.TclError, TypeError, ValueError):
+            return
+        if index < 0:
+            return
         self._on_select(index)
 
     def set_selected(self, index):
-        for i, widget in enumerate(self._items):
-            selected = i == index
-            widget.configure(
-                relief="sunken" if selected else "raised",
-                bd=2 if selected else 1,
-                font=("", 10, "bold" if selected else "normal"),
+        if not self._names:
+            return
+        try:
+            index = int(index)
+        except (TypeError, ValueError):
+            return
+        if index < 0 or index >= len(self._names):
+            return
+        self._changing = True
+        try:
+            self._var.set(self._names[index])
+            self._combo.current(index)
+        finally:
+            self._changing = False
+
+
+class DashboardTab(ttk.Frame):
+    """First page. Lists the pages turned on in UI settings, in that order."""
+
+    is_config_page = True
+
+    def __init__(self, parent, app):
+        super().__init__(parent, padding=(12, 10, 12, 12))
+        self.app = app
+        self._buttons = []
+        ttk.Label(self, text=DASHBOARD_TAB_NAME, font=("", 16, "bold")).pack(
+            anchor="w", pady=(0, 8)
+        )
+        self.status_var = tk.StringVar(value="")
+        ttk.Label(self, textvariable=self.status_var).pack(anchor="w", pady=(0, 8))
+
+        canvas = tk.Canvas(self, highlightthickness=0, borderwidth=0, height=120)
+        scroll = ttk.Scrollbar(self, orient="vertical", command=canvas.yview)
+        self.table = ttk.Frame(canvas)
+        self.table.bind(
+            "<Configure>",
+            lambda _event: canvas.configure(scrollregion=canvas.bbox("all")),
+        )
+        window = canvas.create_window((0, 0), window=self.table, anchor="nw")
+        canvas.configure(yscrollcommand=scroll.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        canvas.bind(
+            "<Configure>",
+            lambda event: canvas.itemconfigure(window, width=event.width),
+        )
+        self.canvas = canvas
+
+    def reload(self):
+        for child in self.table.winfo_children():
+            child.destroy()
+        self._buttons = []
+        entries = dashboard_script_entries(
+            getattr(self.app, "ui_rows", None),
+            self.app.loaded_script_basenames(),
+        )
+        script_count = sum(
+            1
+            for entry in entries
+            if entry["basename"] not in (CONFIG_TAB_NAME, SETTINGS_TAB_NAME)
+        )
+        if script_count:
+            self.status_var.set(
+                "{} script{} loaded, plus Config and UI settings.".format(
+                    script_count, "" if script_count == 1 else "s"
+                )
             )
+        else:
+            self.status_var.set("No scripts are turned on. Open UI settings to enable them.")
+        shades = tab_blue_shades(len(entries))
+        for index, entry in enumerate(entries):
+            bg = shades[index]
+            fg = tab_label_fg(bg)
+            hover = tab_hover_bg(bg, fg)
+            row = ttk.Frame(self.table)
+            row.pack(fill="x", pady=3)
+            button = tk.Label(
+                row,
+                text=entry["title"],
+                bg=bg,
+                fg=fg,
+                padx=12,
+                pady=7,
+                bd=1,
+                relief="raised",
+                cursor="hand2",
+                font=("", 10, "bold"),
+            )
+            button.pack(side="left")
+            button.bind(
+                "<Button-1>",
+                lambda _event, name=entry["basename"]: self.app.select_tab_by_basename(
+                    name
+                ),
+            )
+            button.bind("<Enter>", lambda _event, widget=button, color=hover: widget.configure(bg=color))
+            button.bind("<Leave>", lambda _event, widget=button, color=bg: widget.configure(bg=color))
+            blurb = entry.get("blurb") or ""
+            if blurb:
+                ttk.Label(row, text=blurb).pack(side="left", padx=(12, 0))
+            self._buttons.append(button)
 
 
 class ScriptTab(NamedFilterBarMixin, ttk.Frame):
@@ -1908,8 +1976,8 @@ class ScriptTab(NamedFilterBarMixin, ttk.Frame):
             cmd.extend(
                 ["--payload-file", self._saved_traffic_payload(raw or raw2)]
             )
-        # Same rule as Express Check: a pasted query replaces filters, dates,
-        # and services. Timeouts and Long Query mode still apply.
+        # A pasted query replaces filters, dates, and services.
+        # Timeouts and the maximum query window still apply.
         if self._traffic_flag_enabled("--long-query"):
             cmd.append("--long-query")
         window = self._traffic_flag_text("--long-query-window")
@@ -1973,8 +2041,9 @@ class ScriptTab(NamedFilterBarMixin, ttk.Frame):
             "Paste a full Explorer query from the PCE UI. "
             "When this box is not empty, that JSON is the query. "
             "Filters, dates, and services below are not applied. "
-            "Timeouts still apply. Long Query mode still applies: "
-            "the query's own start and end are split into the time window.",
+            "Timeouts still apply. Dynamic query mode still splits the "
+            "query's own start and end. Maximum query window duration, "
+            "when set, is the ceiling for those windows.",
             "_traffic_payload_text",
         )
         return self._add_one_payload_box(
@@ -2327,8 +2396,8 @@ class RunnerApp:
         header.pack(side="top", fill="x")
         ttk.Label(
             header,
-            text="Start from OP Illumio - Dashboard, or choose a script tab. "
-            "The Config tab creates and updates config_readonly/config_readonly.cfg.",
+            text="Pick a page from the menu, or open one from OP Illumio - Dashboard. "
+            "Config holds the read-only account and the optional admin account.",
         ).pack(anchor="w")
 
         python_row = ttk.Frame(header)
@@ -2366,27 +2435,20 @@ class RunnerApp:
         self.ui_rows = load_ui_settings(
             self._settings_path, scripts, HIDDEN_SCRIPTS
         )
-        self._tab_bar = ColoredTabBar(
-            root, [CONFIG_TAB_NAME, SETTINGS_TAB_NAME], self._select_script_tab
+        self._tab_bar = PageMenu(
+            root,
+            [DASHBOARD_TAB_NAME, CONFIG_TAB_NAME, SETTINGS_TAB_NAME],
+            self._select_script_tab,
         )
         self._tab_bar.pack(side="top", fill="x", padx=10, pady=(4, 0))
 
         self.notebook = ttk.Notebook(root, style=HIDDEN_NOTEBOOK_STYLE)
-        dashboard = DashboardTab(self.notebook)
-        dashboard.app = self
+        dashboard = DashboardTab(self.notebook, self)
         self.tabs[DASHBOARD_TAB_NAME] = dashboard
-        config_tab = PceConfigTab(
+        config_tab = DualPceConfigTab(
             self.notebook,
-            config_file=CONFIG_FILE,
-            heading="PCE config",
-            intro=(
-                "Reporting scripts in this window read config_readonly/config_readonly.cfg. "
-                "Use a read-only PCE account. The admin account is optional. "
-                "Fill it in to write config_admin/config_admin.cfg for scripts "
-                "that change the PCE. Leave it empty and that file is not created."
-            ),
-            service_account_default=False,
-            admin_config_file=ADMIN_CONFIG_FILE,
+            readonly_file=CONFIG_FILE,
+            admin_file=ADMIN_CONFIG_FILE,
         )
         config_tab.app = self
         self.tabs[CONFIG_TAB_NAME] = config_tab
@@ -2510,10 +2572,10 @@ class RunnerApp:
         self.tabs[SETTINGS_TAB_NAME].reload(rows)
 
     def _apply_ui_settings(self, rows, select=None):
-        """Show Config and script tabs that are marked visible, in order.
+        """Show the dashboard, then Config and the scripts marked visible.
 
-        UI settings stays the last tab so a hidden Config page can be
-        turned back on.
+        The dashboard stays first. Config stays in the menu. UI settings
+        stays last.
         """
         self.ui_rows = rows
         by_name = {script["basename"]: script for script in self.scripts}
@@ -2527,18 +2589,21 @@ class RunnerApp:
             self.notebook.forget(tab_id)
         names = []
         shown = set()
-        dashboard = self.tabs[DASHBOARD_TAB_NAME]
-        dashboard.refresh(rows)
-        self.notebook.add(dashboard, text=DASHBOARD_TAB_NAME)
+        self.notebook.add(self.tabs[DASHBOARD_TAB_NAME], text=DASHBOARD_TAB_NAME)
         names.append(DASHBOARD_TAB_NAME)
         shown.add(DASHBOARD_TAB_NAME)
+        config_title = CONFIG_TAB_NAME
+        for row in rows:
+            if row["basename"] == CONFIG_TAB_NAME:
+                config_title = row["title"] or CONFIG_TAB_NAME
+                break
+        self.notebook.add(self.tabs[CONFIG_TAB_NAME], text=CONFIG_TAB_NAME)
+        names.append(config_title)
+        shown.add(CONFIG_TAB_NAME)
         for row in sorted(rows, key=lambda item: item["order"]):
             if not row["visible"]:
                 continue
-            if row["basename"] == CONFIG_TAB_NAME:
-                self.notebook.add(self.tabs[CONFIG_TAB_NAME], text=CONFIG_TAB_NAME)
-                names.append(row["title"] or CONFIG_TAB_NAME)
-                shown.add(CONFIG_TAB_NAME)
+            if row["basename"] in _FIXED_TAB_NAMES:
                 continue
             script = by_name.get(row["basename"])
             if script is None:
@@ -2559,9 +2624,36 @@ class RunnerApp:
         names.append(SETTINGS_TAB_NAME)
         shown.add(SETTINGS_TAB_NAME)
         target = select if select in shown else DASHBOARD_TAB_NAME
+        if target not in shown:
+            target = DASHBOARD_TAB_NAME
         self.notebook.select(self.tabs[target])
         index = self.notebook.index(self.notebook.select())
         self._tab_bar.set_names(names, selected=index)
+        self.tabs[DASHBOARD_TAB_NAME].reload()
+
+    def loaded_script_basenames(self):
+        """Basenames of script pages currently attached to the notebook."""
+        names = []
+        if not getattr(self, "notebook", None):
+            return names
+        try:
+            tab_ids = self.notebook.tabs()
+        except tk.TclError:
+            return names
+        for tab_id in tab_ids:
+            text = self.notebook.tab(tab_id, "text")
+            if text not in _FIXED_TAB_NAMES:
+                names.append(text)
+        return names
+
+    def select_tab_by_basename(self, basename):
+        tab = self.tabs.get(basename)
+        if tab is None:
+            return
+        try:
+            self.notebook.select(tab)
+        except tk.TclError:
+            return
 
     def _select_script_tab(self, index):
         self.notebook.select(index)

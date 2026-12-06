@@ -35,9 +35,10 @@ DEFAULT_TITLES = {
 }
 
 
-# One line beside the dashboard link.
+# One line beside a dashboard link. Only pages in this checkout.
 SCRIPT_BLURBS = {
     CONFIG_TAB_NAME: "Set the PCE address and accounts",
+    "UI settings": "Choose which pages appear, and their order",
     "Workload_Export": "Download workloads from the PCE to a CSV",
     "async_traffic_report": "Download traffic flows from Explorer to a CSV",
 }
@@ -48,9 +49,14 @@ def default_script_title(basename):
     return DEFAULT_TITLES.get(basename) or basename.replace("_", " ")
 
 
+def dashboard_blurb(basename):
+    """Short dashboard description, or empty when this page has none."""
+    return SCRIPT_BLURBS.get(basename) or ""
+
+
 def script_blurb(basename):
     """Short dashboard description, or empty when this script has none."""
-    return SCRIPT_BLURBS.get(basename) or ""
+    return dashboard_blurb(basename)
 
 
 def load_script_titles(path):
