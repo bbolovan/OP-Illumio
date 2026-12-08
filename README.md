@@ -1,6 +1,6 @@
 # OP Illumio
 
-Desktop tools for an Illumio PCE. This checkout includes the workload CSV export, the Explorer traffic report, and the runner that launches them.
+Desktop tools for an Illumio PCE. This checkout includes the workload CSV export, the Explorer traffic report, the idle VEN compatibility report, and the runner that launches them.
 
 The window title is **OP Illumio**. It opens on **OP Illumio - Dashboard**. The Page menu lists that dashboard, Config, the scripts turned on in UI settings, and UI settings. The dashboard lists those pages in the saved order, and each name opens that page. Config has a Read-only tab and an Admin tab.
 
@@ -11,9 +11,10 @@ OP-ILLUMIO-START.sh           start the desktop runner (macOS / Linux)
 OP-ILLUMIO-START.bat          start the desktop runner (Windows)
 VERSION                       release version
 py_scripts/
-  Workload_Export.py          download workloads to a CSV
-  async_traffic_report.py     download Explorer traffic flows to a CSV
-  script_runner_ui.py         desktop runner
+  Workload_Export.py                  download workloads to a CSV
+  async_traffic_report.py             download Explorer traffic flows to a CSV
+  Idle_VEN_Compatibility_Report.py    check idle VENs and save a compatibility CSV
+  script_runner_ui.py                 desktop runner
 core_py/                      PCE client, Config page, filters, progress
 execute/<script>/             per-script .sh and .bat launchers
 docs/scripts/                 readme opened from the runner
@@ -23,7 +24,7 @@ results/<script>/             output, created on each run
 results/shared/               newest workloads and labels, reused across runs
 ```
 
-`script_runner_ui.py` lists every other Python file in `py_scripts/`. With this checkout that is Workload Export and Traffic Report. Config and UI settings are runner pages. The dashboard stays first. UI settings stays last.
+`script_runner_ui.py` lists every other Python file in `py_scripts/`. With this checkout that is Workload Export, Traffic Report, and Idle VEN Compatibility. Config and UI settings are runner pages. The dashboard stays first. UI settings stays last.
 
 ## Setup
 
@@ -62,13 +63,15 @@ Each script can still be started on its own:
 ```bash
 ./execute/Workload_Export/Workload_Export.sh
 ./execute/async_traffic_report/async_traffic_report.sh
+./execute/Idle_VEN_Compatibility_Report/Idle_VEN_Compatibility_Report.sh
 ```
 
 ```bash
 python3 py_scripts/Workload_Export.py
 python3 py_scripts/async_traffic_report.py
+python3 py_scripts/Idle_VEN_Compatibility_Report.py
 ```
 
 On Windows, use the matching `.bat` file under `execute\`.
 
-Output lands in `results/Workload_Export/` and `results/async_traffic_report/`. The runner writes logs and saved schedules under `results/script_runner_ui/`.
+Output lands in `results/Workload_Export/`, `results/async_traffic_report/`, and `results/Idle_VEN_Compatibility_Report/`. The runner writes logs and saved schedules under `results/script_runner_ui/`.

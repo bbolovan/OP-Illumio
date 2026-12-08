@@ -24,7 +24,7 @@ DEFAULT_TITLES = {
     "Endpoint_Corporate_Subnets": "Endpoint subnets",
     "Events_PCE_Report_Daily": "Daily events",
     "Illumio_Express_Check": "Illumio Express",
-    "Idle_VEN_Compatibility_Report": "Idle VEN compatibility",
+    "Idle_VEN_Compatibility_Report": "Idle VEN Compatibility",
     "VEN_Ctl_Status_Report": "VEN local status",
     "Workload_Export": "Workload Export",
     "Workload_VEN_Detail": "Workload and VEN detail",
@@ -41,6 +41,7 @@ SCRIPT_BLURBS = {
     "UI settings": "Choose which pages appear, and their order",
     "Workload_Export": "Download workloads from the PCE to a CSV",
     "async_traffic_report": "Download traffic flows from Explorer to a CSV",
+    "Idle_VEN_Compatibility_Report": "Check idle VENs and save a compatibility CSV",
 }
 
 
